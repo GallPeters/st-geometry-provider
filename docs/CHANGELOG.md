@@ -30,7 +30,9 @@
   - Value maps are applied only to layers with the descriptions option on (previously a second layer of the same table without the option got them too); table names with mixed case are found.
   - No field-wide value map when a domain is set on some subtypes only and the field has no default domain (the `_DESC` field stays exact).
   - Feature class lookup by `<database>.OWNER.TABLE` escapes `_` in the `LIKE` pattern.
-  - Tests: 4 new checks in `test_evw.py`, 2 in `test_domains.py`.
+  - **Feature class stored under the bare table name** (`BUILDINGS` instead of `GENERAL.BUILDINGS`) is now found: after the qualified forms, `NAME = TABLE`, `PHYSICALNAME = TABLE`, and `NAME = <any>.TABLE` (only when exactly one feature class matches, so another owner's table is never used) are tried.
+  - Each lookup runs on its own: one that fails (e.g. no `PHYSICALNAME` column in an older geodatabase) no longer stops the others; the "not found" message lists what was searched and any failed lookups.
+  - Tests: 4 new checks in `test_evw.py`, 2 in `test_domains.py`, 2 in `test_selftest.py`.
 
 ## 1.5
 

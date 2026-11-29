@@ -70,6 +70,14 @@ globals()["FC_FOUND_BY"] = "nowhere"
 out, by = run()
 check("feature class missing in GDB_ITEMS -> clear message", by["Domains"][0] == "PROBLEM"
       and "not found in SDE.GDB_ITEMS" in by["Domains"][1])
+globals()["FC_FOUND_BY"] = "bare"                 # stored as plain TABLE, and no PHYSICALNAME column
+out, by = run()
+check("feature class stored as bare TABLE (no PHYSICALNAME column) is still found", by["Domains"][0] == "OK"
+      and "NAME = TABLE" in by["Domains"][1], by["Domains"][1][-80:])
+globals()["FC_FOUND_BY"] = "bare_other_owner"     # only <x>.TABLE, and another owner has the same table name
+out, by = run()
+check("ambiguous bare table name (two owners) is not guessed", by["Domains"][0] == "PROBLEM"
+      and "not found in SDE.GDB_ITEMS" in by["Domains"][1], by["Domains"][1][:110])
 globals()["FC_FOUND_BY"] = "physical"
 
 P.STALE[0] = True

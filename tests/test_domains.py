@@ -75,12 +75,20 @@ def query(self, sql, params=None, arraysize=1000):
         if GDB_ITEMS_MISSING:
             raise RuntimeError("ORA-00942: table or view does not exist")
         return FakeRows(["C"], [(1,)])
-    if "SDE.GDB_ITEMS" in u and ("PHYSICALNAME" in u or "UPPER(I.NAME) = :PN" in u or "UPPER(I.NAME) LIKE :PN" in u):
+    if "SDE.GDB_ITEMS" in u and ("PHYSICALNAME" in u or re.search(r"UPPER\(I\.NAME\) (=|LIKE) :(PN|T)\b", u)):
         SQL_LOG.append(sql)
-        pn = (params or {}).get("pn")
+        p = params or {}
+        if "PHYSICALNAME" in u and FC_FOUND_BY.startswith("bare"):
+            raise RuntimeError('ORA-00904: "I"."PHYSICALNAME": invalid identifier')   # older geodatabase
+        v = p.get("pn") or p.get("t")
         how = "physical" if "PHYSICALNAME" in u else ("like" if "LIKE" in u else "name")
-        hit = (FC_FOUND_BY == how) and pn in ("GIS.BLDG", "%.GIS.BLDG")
-        return FakeRows(["N", "D"], [("DB1.GIS.BLDG" if how == "like" else "GIS.BLDG", FC_XML)] if hit else [])
+        stored = {"physical": ("physical", "GIS.BLDG"), "name": ("name", "GIS.BLDG"), "like": ("like", "%.GIS.BLDG"),
+                  "bare": ("name", "BLDG"), "bare_other_owner": ("like", "%.BLDG")}.get(FC_FOUND_BY)
+        hit = stored is not None and stored == (how, v)
+        rows = [("DB1.GIS.BLDG" if how == "like" else v, FC_XML)] if hit else []
+        if hit and FC_FOUND_BY == "bare_other_owner":
+            rows.append(("OTHER.BLDG", FC_XML))                # same table name under another owner: ambiguous
+        return FakeRows(["N", "D"], rows)
     if "SDE.GDB_ITEMS" in u and "UPPER(I.NAME) IN" in u:
         SQL_LOG.append(sql)
         wanted = set(v for v in (params or {}).values())

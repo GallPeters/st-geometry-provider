@@ -231,17 +231,35 @@ def _fetch_xml(conn, where, binds, diag):
     raise RuntimeError(str(last))
 
 
+def _like(s):
+    return s.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")
+
+
 def find_feature_class(conn, owner, table, diag):
-    """(xml, how found) of OWNER.TABLE in SDE.GDB_ITEMS."""
+    """(xml, how found) of OWNER.TABLE in SDE.GDB_ITEMS.
+    Geodatabases name items differently (OWNER.TABLE, DATABASE.OWNER.TABLE, or the bare TABLE), so the
+    qualified forms are tried first, then the bare table name. Each lookup runs on its own: one that
+    fails (e.g. no PHYSICALNAME column in an older geodatabase) does not stop the others."""
     pn = ("%s.%s" % (owner, table)).upper()
-    tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}),
-             ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}),
-             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn ESCAPE '\\'",
-              {"pn": "%." + pn.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")}))
-    for how, where, binds in tries:
-        for name, xml_text in _fetch_xml(conn, where, binds, diag):
-            if is_class_definition(xml_text):
-                return xml_text, how
+    t = table.upper()
+    tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}, False),
+             ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}, False),
+             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn ESCAPE '\\'", {"pn": "%." + _like(pn)}, False),
+             ("NAME = TABLE", "UPPER(i.name) = :t", {"t": t}, False),
+             ("PHYSICALNAME = TABLE", "UPPER(i.physicalname) = :t", {"t": t}, False),
+             # any qualifier: accepted only when exactly one feature class matches (no other owner's table)
+             ("NAME = <any>.TABLE", "UPPER(i.name) LIKE :t ESCAPE '\\'", {"t": "%." + _like(t)}, True))
+    errors = []
+    for how, where, binds, unique in tries:
+        try:
+            rows = _fetch_xml(conn, where, binds, diag)
+        except Exception as e:
+            errors.append("%s: %s" % (how, str(e).splitlines()[0][:120] if str(e) else e))
+            continue
+        hits = [x for _n, x in rows if is_class_definition(x)]
+        if hits and (not unique or len(hits) == 1):
+            return hits[0], how
+    diag["lookup_errors"] = errors
     return None, None
 
 
@@ -264,7 +282,10 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
     diag["found_by"] = how
     result = []
     if not fc_xml:
-        diag["error"] = "feature class %s not found in SDE.GDB_ITEMS (by PHYSICALNAME or NAME)" % label
+        diag["error"] = ("feature class %s not found in SDE.GDB_ITEMS (searched NAME/PHYSICALNAME for %s, "
+                         "<database>.%s and %s)" % (label, label, label, table.upper()))
+        if diag.get("lookup_errors"):
+            diag["error"] += "; failed lookups: " + " | ".join(diag["lookup_errors"])
         if log:
             log("%s: no domain descriptions - %s" % (label, diag["error"]), "warning")
     else:
