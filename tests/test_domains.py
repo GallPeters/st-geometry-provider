@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_integration.py"), encoding="utf-8").read()
 src = src.replace("app = QgsApplication([], False)", "app = QgsApplication([], True)")
 exec(src.split("# ------------------------------------------------------------------ tests")[0])
-from qgis.core import QgsFeatureRequest, QgsRectangle
+from qgis.core import QgsFeatureRequest, QgsRectangle, QgsDataSourceUri
 from qgis.PyQt.QtWidgets import QTreeWidgetItem
 
 NS = ('xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema" '
@@ -238,6 +238,80 @@ check("not well-formed (bad entity, mismatched/unclosed tags, no prefixes) -> re
 dom_soup = next(iter(DOMAINS.values())).replace("</Name>", "&nbsp;</Name>", 1)
 check("domain item read tag by tag gives its coded values",
       DOMMOD.parse_domain(dom_soup) is not None and len(DOMMOD.parse_domain(dom_soup)) >= 2)
+# ---- ArcSDE XML storage: GDB_ITEMS.DEFINITION holds document IDs, documents in SDE.SDE_XML_DOC<n>
+import zlib
+ARC = {"on": False, "mapped": True, "zlib": True}
+DOCS = {}
+_prev_q = FakeConn.query
+
+
+def _to_id(v):
+    if isinstance(v, bytes):
+        v = v.decode("utf-8")
+    if isinstance(v, str) and v.lstrip().startswith("<"):
+        for k, x in DOCS.items():
+            if x == v:
+                return k
+        k = 10000 + len(DOCS)
+        DOCS[k] = v
+        return k
+    return v
+
+
+def q_arc(self, sql, params=None, arraysize=1000):
+    if not ARC["on"]:
+        return _prev_q(self, sql, params, arraysize)
+    u = " ".join(sql.split()).upper()
+    if "SDE.GDB_ITEMS" in u and "LIKE :C" in u and "ROWNUM" not in u:       # code line: items mentioning BLDG
+        return FakeRows([], [("GIS.BLDG", "GIS.BLDG", "\\GIS.BLDG"), ("GIS.BLDG_OLD", None, None)])
+    if "SDE.SDE_XML_COLUMNS" in u:
+        if ARC["mapped"]:
+            return FakeRows(["C"], [(5,)])
+        raise RuntimeError("ORA-00942: table or view does not exist")
+    if "FROM ALL_TABLES" in u and "SDE\\_XML\\_DOC" in u:
+        return FakeRows(["T"], [("SDE_XML_DOC4",), ("SDE_XML_DOC5",)])     # DOC4: another column's documents
+    if "FROM ALL_TAB_COLUMNS" in u and "OWNER = 'SDE'" in u:
+        return FakeRows([], [("SDE_XML_ID", "NUMBER"), ("XML_DOC", "BLOB")])
+    m = re.search(r'FROM SDE\."(SDE_XML_DOC\d+)"', sql)
+    if m:
+        SQL_LOG.append(sql)
+        x = DOCS.get(params["i"]) if m.group(1) == "SDE_XML_DOC5" else "<Documentation><Text>other</Text></Documentation>"
+        if x is None:
+            return FakeRows([], [])
+        b = x.encode("utf-8")
+        return FakeRows([], [(zlib.compress(b) if ARC["zlib"] else b,)])
+    if "SDE.GDB_ITEMS" in u and ("XMLSERIALIZE" in u or "GETCLOBVAL" in u or "DBMS_LOB" in u):
+        raise RuntimeError("ORA-00932: inconsistent datatypes: expected - got NUMBER")
+    r = _prev_q(self, sql, params, arraysize)
+    if "SDE.GDB_ITEMS" in u and "I.DEFINITION" in u:
+        return FakeRows(r.names, [tuple(_to_id(c) for c in row) for row in r])
+    return r
+
+
+FakeConn.query = q_arc
+from src import xmldiag as XD
+for mapped, packed in ((True, True), (False, False)):
+    ARC.update(on=True, mapped=mapped, zlib=packed)
+    DOMMOD._CACHE.clear()
+    DOMMOD._EXPR_OK[0] = None
+    al = QgsVectorLayer(uri, "arc", "stgeometry")
+    fa = {f.id(): f for f in al.getFeatures()}
+    tr = " ".join(DOMMOD.DIAG.get("GIS.BLDG", {}).get("trace", []))
+    check("ArcSDE XML storage (%s, %s): document IDs resolved, descriptions exact"
+          % ("registered" if mapped else "unregistered + decoy table", "zlib" if packed else "plain"),
+          al.isValid() and len(fa) == N and "document IDs" in tr
+          and all(f["LANDUSE_DESC"] == exp_lu(ROWS[o - 1]) and f["SUBTYPE_DESC"] == SUB[ROWS[o - 1]["subtype"]]
+                  for o, f in fa.items()), tr[:300])
+    conn = B.get_backend(QgsDataSourceUri(uri)).acquire()
+    line = XD.code_line(conn, "oracledb-thin", "GIS", "BLDG",
+                        [("OBJECTID", "int64"), ("NAME", "string"), ("HEIGHT", "double"), ("CREATED", "datetime"),
+                         ("SUBTYPE", "int"), ("LANDUSE", "int"), ("ZONE", "string")], "1.6")
+    want = "X=1m" if mapped else "X=2u"
+    check("code line (%s): '6i' and the document read" % want,
+          " 1e " in line and "6i" in line and (want + ("z" if packed else "p")) in line and "L=3 F=2 S=3 K=4/4" in line, line)
+ARC["on"] = False
+DOMMOD._CACHE.clear()
+DOMMOD._EXPR_OK[0] = None
 try:
     DOMMOD.parse_xml(FC_XML[:900])
     msg = ""

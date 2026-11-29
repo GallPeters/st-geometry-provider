@@ -20,7 +20,10 @@ Legend
           + read (feature class definition)   o read, but another kind of item   r repaired   t read tag by tag
           u undeclared prefix   w not well-formed   m mismatched tag   j text after the end
           n ends early (cut off)   x other error   followed by the error position in % of the length
-        e = query failed, 0 = empty
+        e = query failed, 0 = empty, i = a document ID (ArcSDE XML storage), then:
+  X=    the document from SDE.SDE_XML_DOC<n>: number of document tables, m registered / u guessed,
+        stored as p plain / z zlib / d deflate / g gzip / h after a header / s text / r table not readable /
+        ?<hex> unknown, then s/b, length and the result as above (X=..0 = not found)
   L     description fields the plugin built   F fields with a domain   S subtypes   K domains read/needed
   E     structure around the first parser error (letters a, digits 9)
 """
@@ -53,6 +56,25 @@ def _code_of(err):
         if k in e:
             return c
     return "x"
+
+
+def _classify(v):
+    """(result code, masked structure around the error or None) of one reading of the XML."""
+    try:
+        _root, note = DOM.parse_xml(v)
+        cls = DOM.is_class_definition(v)
+        res = "t" if "tag by tag" in note else ("r" if note else "")
+        return ((res + ("" if cls else "o")) if res else ("+" if cls else "o")), None
+    except Exception as ex:
+        res, err, pos = _code_of(ex), None, 0
+        m = re.search(r"line (\d+), column (\d+)", str(ex))
+        if m:
+            txt = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else str(v)
+            ln, col = int(m.group(1)), int(m.group(2))
+            off = sum(len(x) + 1 for x in txt.split("\n")[:ln - 1]) + col
+            pos = int(100.0 * off / max(len(txt), 1))
+            err = mask(txt[max(0, off - 12):off + 12])
+        return res + str(pos), err
 
 
 def _last(n):
@@ -99,6 +121,7 @@ def code_line(conn, kind, owner, table, cols, version="?"):
             reads.append((7, DOM._read_chunked(conn, name), None))
         except Exception as e:
             reads.append((7, None, e))
+        doc_done = False
         for k, v, e in reads:
             if e is not None:
                 out.append("%de" % k)
@@ -108,25 +131,30 @@ def code_line(conn, kind, owner, table, cols, version="?"):
             if v is None or (hasattr(v, "__len__") and len(v) == 0):
                 out.append("%d0" % k)
                 continue
+            xid = DOM._xml_id(v)
+            if xid is not None:                          # ArcSDE XML storage: a document ID
+                out.append("%di" % k)
+                if not doc_done:
+                    doc_done = True
+                    d = {}
+                    x = DOM._sde_xml_doc(conn, xid, name, d)
+                    store, mapped = d.get("_store", ([], False))
+                    how = d.get("xml_unpack", "")
+                    hc = ("p" if how.endswith("plain") else "z" if "zlib" in how else "d" if "deflate" in how else
+                          "g" if "gzip" in how else "h" if "after" in how else "s" if how.endswith("text") else
+                          "r" if "not readable" in how else ("?" + how.rsplit(" ", 1)[-1]) if "unknown" in how else "-")
+                    tok = "X=%d%s%s" % (len(store), "m" if mapped else "u", hc)
+                    if x is None:
+                        out.append(tok + "0")
+                    else:
+                        res, err = _classify(x)
+                        first_err = first_err or err
+                        out.append("%s%s%d%s" % (tok, "b" if isinstance(x, (bytes, bytearray)) else "s", len(x), res))
+                continue
             vk = "b" if isinstance(v, (bytes, bytearray)) else ("s" if isinstance(v, str) else "o")
             v = DOM._as_text(v)
-            try:
-                _root, note = DOM.parse_xml(v)
-                cls = DOM.is_class_definition(v)
-                res = "t" if "tag by tag" in note else ("r" if note else "")
-                res = (res + ("" if cls else "o")) if res else ("+" if cls else "o")
-            except Exception as ex:
-                res = _code_of(ex)
-                m = re.search(r"line (\d+), column (\d+)", str(ex))
-                pos = 0
-                if m:
-                    txt = v.decode("utf-8", "replace") if isinstance(v, (bytes, bytearray)) else v
-                    ln, col = int(m.group(1)), int(m.group(2))
-                    off = sum(len(x) + 1 for x in txt.split("\n")[:ln - 1]) + col
-                    pos = int(100.0 * off / max(len(txt), 1))
-                    if first_err is None:
-                        first_err = mask(txt[max(0, off - 12):off + 12])
-                res += str(pos)
+            res, err = _classify(v)
+            first_err = first_err or err
             out.append("%d%s%d%s" % (k, vk, len(v), res))
     out.append("|")
     saved = dict(DOM._CACHE)

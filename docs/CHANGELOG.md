@@ -30,6 +30,7 @@
   - Value maps are applied only to layers with the descriptions option on (previously a second layer of the same table without the option got them too); table names with mixed case are found.
   - No field-wide value map when a domain is set on some subtypes only and the field has no default domain (the `_DESC` field stays exact).
   - Feature class lookup by `<database>.OWNER.TABLE` escapes `_` in the `LIKE` pattern.
+  - **ArcSDE XML storage (`SDE_XML`) supported** - the cause of "XML not parsable" on geodatabases created with `XML_COLUMN_STORAGE = SDE_XML`: there `SDE.GDB_ITEMS.DEFINITION` holds only a document ID. The document is now read from `SDE.SDE_XML_DOC<n>` (the table registered for that column in `SDE.SDE_XML_COLUMNS`; if that registry is not readable, every `SDE_XML_DOC` table is tried and a document is accepted only if it names its item) and unpacked (plain, zlib, deflate, gzip, or after a small header). Applies to the feature class and to every domain item.
   - **Feature class found in more geodatabase layouts** (all matching is case-insensitive): after `OWNER.TABLE` in `PHYSICALNAME`/`NAME` and `<database>.OWNER.TABLE`, the bare `TABLE` is tried, then a **broad search** of every item whose `NAME`, `PHYSICALNAME` or `PATH` contains the table name. An item is accepted when it is a feature class/table definition whose last name part is exactly the table name, and the choice is unambiguous (the owner decides between several; otherwise nothing is guessed).
   - Each lookup runs on its own: one that fails (e.g. no `PHYSICALNAME` column in an older geodatabase) no longer stops the others.
   - **Domain details in *Run tests* and the log:** items visible in `SDE.GDB_ITEMS`, every search with its row count, every candidate (`NAME`, `PHYSICALNAME`, `PATH`, item type, XML root element) and why it was rejected; once found, what the XML parser sees (element counts), the parsed fields/subtypes, and any domain or field that was not found.
@@ -40,7 +41,7 @@
     - text that was cut off while being read is **never** "recovered" (that would silently drop fields and subtypes): the item is read again as UTF-8 `BLOB`, as `DOCUMENT`/`CONTENT` `CLOB`, with `getClobVal()`, directly, and finally in 1000-character pieces (`DBMS_LOB.SUBSTR`, for drivers that cut long text), until one reading parses (feature class and domain items);
     - the details show the parser error with line, column and the text around it, each repair applied and each re-read attempt.
   - **Domains code** (in *Run tests*, and in the Python console with `from st_geometry_provider.src.xmldiag import run; run()`; `tools/st_xml_dump.py` does the same): prints **one short line of codes** about the domain XML (driver, character set, each way of reading it with type/length/result, the error position, structure around the error with letters masked) - **no private data**, short enough to type by hand from a closed network.
-  - Tests: 4 new checks in `test_evw.py`, 7 in `test_domains.py`, 7 in `test_selftest.py`.
+  - Tests: 4 new checks in `test_evw.py`, 11 in `test_domains.py`, 7 in `test_selftest.py`.
 
 ## 1.5
 

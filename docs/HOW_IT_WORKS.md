@@ -553,6 +553,10 @@ Raw fields whose domain is **the same for every subtype**, and the subtype field
 
 The raw values are never changed. If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
 
+Geodatabases created with ArcSDE XML storage (`XML_COLUMN_STORAGE = SDE_XML`) keep only a document ID in `GDB_ITEMS.DEFINITION`; the plugin then reads the document from `SDE.SDE_XML_DOC<n>` (plain or compressed). Your user also needs SELECT on that table (and ideally on `SDE.SDE_XML_COLUMNS`).
+
+*Run tests* also prints a **Domains code** line: short codes only, with no table, field or domain names, so it can be typed by hand from a closed network (legend in `src/xmldiag.py`).
+
 
 ---
 

@@ -400,17 +400,155 @@ def _as_text(x):
     return str(x)
 
 
+# ---------------------------------------------------------------- ArcSDE XML storage (SDE_XML)
+# Geodatabases created with XML_COLUMN_STORAGE = SDE_XML keep in GDB_ITEMS.DEFINITION only a document
+# ID; the document itself is in SDE.SDE_XML_DOC<n> (n = SDE.SDE_XML_COLUMNS.COLUMN_ID of that column),
+# as text or compressed.
+
+def _xml_id(x):
+    """The document ID when an XML column holds a number instead of XML, else None."""
+    if x is None or isinstance(x, bool):
+        return None
+    if isinstance(x, int):
+        return x
+    try:
+        import decimal
+        if isinstance(x, (float, decimal.Decimal)) and float(x).is_integer():
+            return int(x)
+    except Exception:
+        pass
+    if isinstance(x, str) and x.strip().isdigit() and len(x.strip()) < 19:
+        return int(x.strip())
+    return None
+
+
+def _xml_store(conn, diag):
+    """([(doc table, id column, document column)], mapped) - mapped: the table is the one registered
+    for GDB_ITEMS.DEFINITION; otherwise every SDE_XML_DOC table is a candidate."""
+    st = diag.get("_store")
+    if st is not None:
+        return st
+    trace = diag.setdefault("trace", [])
+    tables, mapped = [], False
+    try:
+        r = conn.fetchone("SELECT x.column_id FROM sde.sde_xml_columns x JOIN sde.table_registry t "
+                          "ON t.registration_id = x.registration_id WHERE t.owner = 'SDE' "
+                          "AND t.table_name = 'GDB_ITEMS' AND UPPER(x.column_name) = 'DEFINITION'")
+        if r and r[0] is not None:
+            tables, mapped = ["SDE_XML_DOC%d" % int(r[0])], True
+    except Exception as e:
+        trace.append("SDE.SDE_XML_COLUMNS not readable: %s" % _err(e))
+    if not tables:
+        try:
+            tables = [x[0] for x in conn.fetchall(
+                "SELECT table_name FROM all_tables WHERE owner = 'SDE' AND table_name LIKE 'SDE\\_XML\\_DOC%' "
+                "ESCAPE '\\' ORDER BY table_name")]
+        except Exception as e:
+            trace.append("SDE_XML_DOC tables not listed: %s" % _err(e))
+    store = []
+    for t in tables:
+        try:
+            cols = conn.fetchall("SELECT column_name, data_type FROM all_tab_columns WHERE owner = 'SDE' "
+                                 "AND table_name = :t ORDER BY column_id", {"t": t})
+        except Exception:
+            cols = []
+        up = [(str(c).upper(), str(d or "").upper(), c) for c, d in cols]
+        idc = (next((c for u, d, c in up if u == "SDE_XML_ID"), None)
+               or next((c for u, d, c in up if d == "NUMBER" and "ID" in u), None))
+        docc = (next((c for u, d, c in up if u == "XML_DOC"), None)
+                or next((c for u, d, c in up if d in ("BLOB", "CLOB", "NCLOB", "LONG RAW")), None))
+        if idc and docc:
+            store.append((t, idc, docc))
+    trace.append("DEFINITION holds document IDs (ArcSDE XML storage): document table(s) %s%s"
+                 % (", ".join("SDE.%s" % s[0] for s in store) or "NONE VISIBLE",
+                    " (registered in SDE.SDE_XML_COLUMNS)" if mapped else " (not registered/readable: each document must name its item)"))
+    diag["_store"] = (store, mapped)
+    return diag["_store"]
+
+
+def _unpack(b):
+    """(XML text or bytes, how) from an SDE_XML document: plain, zlib/deflate/gzip, or after a header."""
+    import zlib
+    if b is None:
+        return None, "empty"
+    if hasattr(b, "read"):
+        b = b.read()
+    if isinstance(b, str):
+        return b, "text"
+    b = bytes(b)
+    s = b.lstrip()
+    if s[:1] == b"<" or s[:3] == b"\xef\xbb\xbf" or s[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return b, "plain"
+    for wb, how in ((zlib.MAX_WBITS, "zlib"), (-zlib.MAX_WBITS, "deflate"), (47, "gzip")):
+        try:
+            return zlib.decompressobj(wb).decompress(b), how
+        except zlib.error:
+            pass
+    for i in range(1, min(len(b) - 2, 64)):                     # a compressed stream after a small header
+        if b[i] == 0x78 and b[i + 1] in (0x01, 0x5E, 0x9C, 0xDA):
+            try:
+                return zlib.decompressobj().decompress(b[i:]), "zlib after %d bytes" % i
+            except zlib.error:
+                pass
+    k = b.find(b"<")
+    if 0 < k < 64:
+        return b[k:], "text after %d bytes" % k
+    return b, "unknown format, starts %s" % b[:4].hex()
+
+
+def _sde_xml_doc(conn, xid, name, diag):
+    """XML document `xid` of GDB_ITEMS item `name` from SDE.SDE_XML_DOC<n> (None if not found)."""
+    store, mapped = _xml_store(conn, diag)
+    part = str(name or "").replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[-1].upper()
+    for t, idc, docc in store:
+        try:
+            r = conn.fetchone('SELECT "%s" FROM SDE."%s" WHERE "%s" = :i' % (docc, t, idc), {"i": int(xid)})
+        except Exception as e:
+            diag["xml_unpack"] = "SDE.%s not readable: %s" % (t, _err(e))
+            continue
+        if not r or r[0] is None:
+            continue
+        x, how = _unpack(r[0])
+        diag["xml_unpack"] = "SDE.%s, %s" % (t, how)
+        if not mapped and part:                      # unregistered: the document must name this item
+            txt = x.decode("utf-8", "ignore") if isinstance(x, (bytes, bytearray)) else str(x)
+            if part not in txt.upper():
+                continue
+        return x
+    return None
+
+
+_EXPR_OK = [None]        # the XML expression that worked last time: tried first
+
+
 def _fetch_xml(conn, where, binds, diag, extra=""):
     """[(name, xml, extra cols...)] for the GDB_ITEMS rows matching `where`, trying the ways the XML
-    column can be read. Rows with an empty definition are kept (xml None) so they can be reported."""
+    column can be read; document IDs (ArcSDE XML storage) are resolved to their documents.
+    Rows with an empty definition are kept (xml None) so they can be reported."""
     last = None
-    for expr in _XML_EXPR:
+    exprs = ([_EXPR_OK[0]] if _EXPR_OK[0] else []) + [e for e in _XML_EXPR if e != _EXPR_OK[0]]
+    for expr in exprs:
         try:
             rows = conn.fetchall("SELECT i.name, %s%s FROM sde.gdb_items i WHERE %s" % (expr, extra, where), binds)
-            diag["xml_read"] = expr
-            return [(r[0], _as_text(r[1])) + tuple(r[2:]) for r in rows]
         except Exception as e:
             last = e
+            continue
+        diag["xml_read"] = expr
+        _EXPR_OK[0] = expr
+        out = []
+        for r in rows:
+            v = r[1].read() if hasattr(r[1], "read") else r[1]
+            xid = _xml_id(v)
+            if xid is not None:
+                diag["xml_read"] = expr + " -> document ID -> SDE_XML_DOC"
+                v = _sde_xml_doc(conn, xid, r[0], diag)
+                if v is None:
+                    diag.setdefault("trace", []).append("   item %s: document ID %s not found in the document table(s) (%s)"
+                                                        % (r[0], xid, diag.get("xml_unpack", "-")))
+            else:
+                v = _as_text(v)
+            out.append((r[0], v) + tuple(r[2:]))
+        return out
     raise RuntimeError(_err(last))
 
 
@@ -447,7 +585,15 @@ def _reread(conn, name, trace):
         except Exception as e:
             trace.append("      re-read with %s: query failed: %s" % (expr, _err(e)))
             continue
-        x = _as_text(r[0]) if r else None
+        v = r[0] if r else None
+        v = v.read() if hasattr(v, "read") else v
+        xid = _xml_id(v)
+        if xid is not None:                    # ArcSDE XML storage: the column holds a document ID
+            d = {"trace": trace}
+            x = _sde_xml_doc(conn, xid, name, d)
+            expr += " -> document %s (%s)" % (xid, d.get("xml_unpack", "-"))
+        else:
+            x = _as_text(v)
         tag, why = _root_tag(x)
         trace.append("      re-read with %s: %s" % (expr, ("OK, root <%s>" % tag) if tag else why))
         if tag:
