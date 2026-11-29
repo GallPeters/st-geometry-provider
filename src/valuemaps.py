@@ -63,6 +63,11 @@ def _on_project_cleared():
         DOM._CACHE.clear()
     except Exception:
         pass
+    try:
+        from . import schema
+        schema.clear()                   # the Scheme tab reads the geodatabase scheme again
+    except Exception:
+        pass
 
 
 def connect_project():

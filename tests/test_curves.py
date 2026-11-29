@@ -167,5 +167,27 @@ ms.setFlag(Qgis.MapSettingsFlag.UseRenderingOptimization, True)
 job = QgsMapRendererSequentialJob(ms); job.start(); job.waitForFinished()
 check("curves: render ok", not job.renderedImage().isNull())
 B.set_curves_mode("off")
+
+# --- arcs chosen per layer (starcs) when it is added; the general "Draw arcs" switch acts at once
+la = QgsVectorLayer(uri + " starcs='curves'", "arcs", "stgeometry")
+lo = QgsVectorLayer(uri, "no arcs", "stgeometry")
+pump()
+check("per layer: added with arcs -> true curves, without -> densified (same session, same settings)",
+      QgsWkbTypes.isCurvedType(la.getFeature(arc_oid).geometry().wkbType())
+      and not QgsWkbTypes.isCurvedType(lo.getFeature(arc_oid).geometry().wkbType()))
+B.set_arcs_drawn(False)
+ga = la.getFeature(arc_oid).geometry()
+check("general 'Draw arcs' off: an already loaded arcs layer gets the densified shape",
+      "CircularString" not in ga.asWkt(3) and len(list(ga.vertices())) > 8, ga.asWkt(3)[:100])
+B.set_arcs_drawn(True)
+check("general 'Draw arcs' on again: true curves back", "CircularString" in la.getFeature(arc_oid).geometry().asWkt(3))
+ls = QgsVectorLayer(uri + " starcs='segmentize'", "seg", "stgeometry")
+B.set_curve_tolerance("angle", 10.0)
+g10 = ls.getFeature(arc_oid).geometry()          # keep the geometry alive while walking its vertices
+n10 = len(list(g10.vertices()))
+B.set_curve_tolerance("angle", 1.0)
+g1s = ls.getFeature(arc_oid).geometry()
+n1 = len(list(g1s.vertices()))
+check("general tolerance: applies to an already loaded 'segmented by the plugin' layer", n1 > n10, "%d vs %d" % (n1, n10))
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

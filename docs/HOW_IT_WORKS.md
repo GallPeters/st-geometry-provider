@@ -211,9 +211,9 @@ Early measurements with the Qt OCI driver showed that reading the raw LOB, `st_a
 
 **Settings in the dialog**
 
-- **Driver:** Auto (python-oracledb, fallback Qt OCI) / python-oracledb only / Qt OCI only.
-- **Parallel sessions per layer:** 1 to 16. 1 means a single session and no background threads.
-- **Diagnostics** button: prints the driver, detected type and CRS, and timings, including a full-layer read with the current parallel setting.
+- **Driver:** always Auto (python-oracledb, fallback Qt OCI); not a user choice since 1.7.
+- **Parallel sessions per layer** (General settings tab): 1 to 16. 1 means a single session and no background threads.
+- **Diagnostics** (Layers tab → *More*): prints the driver, detected type and CRS, and timings, including a full-layer read with the current parallel setting.
 
 **QGIS settings that also help** (Settings → Options → Rendering):
 
@@ -242,7 +242,7 @@ Credentials come from the QGIS connection or authentication config. If none are 
 ## 10. Versioned data
 
 - By default the plugin reads the **base table**. With **traditional versioning**, edits that sit in the version delta tables (`A<n>` / `D<n>`) and haven't been compressed into the base table are **not visible** there.
-- Tick **"Read through versioned view (_EVW)"** to read `<TABLE>_EVW`, which shows the **DEFAULT** version. Other named versions aren't supported.
+- Since 1.7 a table that has a versioned view is **always read through `<TABLE>_EVW`** (the **DEFAULT** version), and the layer name ends with **EVW**. Tables without one are read directly. Other named versions aren't supported.
 
 ### Fast and exact: the hybrid read
 `_EVW` is a complex view (base table, minus deletes, plus adds, across version states). Oracle can't use the ST spatial index through it efficiently, so querying it directly is slow. The plugin therefore splits each read in two:
@@ -330,7 +330,7 @@ The plugin no longer needs a QGIS Oracle connection. Copy `connections.example.j
 - **Security:** a password written in the file is plain text, readable by anyone who can read the file. Prefer an empty password (asked once per session), or a read-only database account limited to the needed schemas.
 
 ### Timing log
-With "Timing log" ticked, every map read writes two lines to *Log Messages → ST_Geometry*:
+Off by default and not in the dialog since 1.7 (the Benchmark switches it on for its own measurements). When on, every map read writes two lines to *Log Messages → ST_Geometry*:
 
 - a `start` line with the chosen plan (`spatial=index|scan|none`);
 - an end line with `rows`, `wait_db` (Oracle plus network), `build` (Python), `qgis` (drawing) and `total`.
@@ -364,7 +364,7 @@ Measurements showed that the **per-row conversion on the server** (`sde.st_asbin
 4. **Status** is written to *Log Messages → ST_Geometry* when the layer loads (`local decoder ON entities=[8] … verified 300/300 rows` or the reason it's off). Every timing line shows `decoder=local|server` and `fallback=<rows sent to Esri>`.
 
 ### Settings
-- Dialog **"Geometry decoding"**: *Local decoder where verified* (default) or *Esri st_asbinary on the server*. Re-add layers after changing it.
+- Always *local decoder where verified* (since 1.7 not a user choice): shapes the decoder can't verify still go to Esri's `st_asbinary`.
 - The **Benchmark** has a line **B3b**: fetching raw bytes plus local decoding time, to compare with **B4** (Esri conversion).
 
 ### Refinements
@@ -436,14 +436,14 @@ The timing log shows `overview=<N>px cell=<cell size>` on the start line and `ce
 
 **Cost.** The curve column is fetched together with the geometry. It's NULL (nearly free) for every feature without curves.
 
-### Your control (dialog → *Arcs (true curves)*)
+### Your control (Layers tab → *Arcs (true curves)*, per layer when it is added)
 | Mode | What you see | Layer type |
 |---|---|---|
 | **Off** (default) | ArcGIS densified shape (as before) | MultiPolygon(Z) / MultiLineString(Z) |
 | **True curves – QGIS segments them** | Real arcs. QGIS breaks them only for display, using **Settings → Options → Rendering → Curve segmentation**: *tolerance type* = maximum angle **or** maximum difference (distance from the arc), plus the *tolerance* value. Identify and measure show true arcs; vertex editing tools see arc vertices. | MultiSurface(Z) / MultiCurve(Z) |
 | **True curves segmented by the plugin with:** *max angle (°)* or *max distance from arc (m)* + value | Arcs broken by the plugin with your tolerance. Distance is in metres, converted to degrees for lat/lon data (1° ≈ 111,320 m). | MultiPolygon(Z) / MultiLineString(Z) |
 
-Changing the mode means re-adding the layer, because the layer's geometry type depends on it.
+The mode is chosen per layer when it is added (stored as `starcs=` in its source); changing it means re-adding the layer, because the layer's geometry type depends on it. In the **General settings** tab, *Draw arcs of layers added with arcs* switches arcs off (densified shape) or on again for every layer at once, and the segmentation tolerance applies at once to layers added with *segmented by the plugin*.
 
 **Tested in QGIS 4.2.3** with synthetic arcs: a polygon with a half-circle edge (center form), and a hole whose edge is an arc (interior-point form):
 - The area of the true-curve polygon equals square + half disc exactly.
@@ -487,28 +487,47 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 ---
 
-## 20. Fastest settings (the defaults)
+## 20. The dialog (1.7) and the defaults
 
-> **Where the options are:** the add-layer dialog opens showing only the connection, *List tables*, the table list and *Add selected layer(s)*. Every option in this document, and the Fastest settings, Tune, Diagnostics and Benchmark buttons, are under **Advanced settings** (collapsed by default; click to expand).
+*Add ST_Geometry Layer(s)…* opens one window with the connection on top and three tabs.
 
-All defaults are chosen for the fastest loading and drawing. The dialog's **Fastest settings** button applies them again at any time; settings saved earlier in your QGIS profile otherwise take priority over defaults.
+**Layers** - *List tables*, search, the table list, *Add selected layer(s)*, *Run tests* and *More* (Diagnostics, Benchmark). The options below are fixed for each layer when it is added:
+
+| Option | Default | |
+|---|---|---|
+| Force 2D | **Ticked** | Smaller geometries; the decoder needs no Z verification |
+| Load polygons as | Polygons | Lines (boundaries) or points (centroid inside); polygon tables only, ignored for others |
+| Arcs (true curves) | Off | Off / on, QGIS segments them / on, segmented by the plugin (see the section on arcs) |
+
+**General settings** - saved in your QGIS profile and applied **at once to every ST Geometry layer in the project** (they are redrawn):
 
 | Option | Fastest / default | Reason |
 |---|---|---|
-| Driver | Auto (python-oracledb) | Bulk fetch with inline LOBs |
-| Geometry decoding | Local decoder where verified | No per-row conversion on the server |
-| Parallel sessions per layer | **4** | Large reads split into view strips (index plan) or OBJECTID ranges (scan). Use *Tune on current map view* to find the best value for your database. |
-| Use plain scan above | **Auto**: 10 % of the table, at least 50,000 rows | Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row. A fixed number can't fit both small and large tables. |
+| Parallel sessions per layer | **4** | Large reads split into view strips (index plan) or OBJECTID ranges (scan). *Tune on current map view* finds the best value for your database. |
+| Use plain scan above | **10 % of the table** (at least 50,000 rows) | Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row. |
 | Fast overview | **On**, 1 px | No geometry fetched for sub-pixel features (map drawing only) |
-| Arcs (true curves) | Off | Curves cost extra parsing and drawing |
-| Force 2D | **Ticked** | Smaller geometries; the decoder needs no Z verification |
-| Versioned view (_EVW) | Off | The view is slower than the base table |
-| Compute exact data extent | On | Needed for the index/scan choice and the overview estimate |
-| Load polygons as | Polygons | No conversion |
+| Draw arcs of layers added with arcs | On | Off = ArcGIS densified shape for every layer |
+| Arc segmentation | max angle 1° | For layers added with *segmented by the plugin* |
+
+*Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions.
+
+**Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too): every feature class, table and domain. Click a feature class or table to see a grid with its **fields as rows and subtypes as columns** (`code - name`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see its codes and descriptions (or min/max of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*).
+
+**Fixed (not in the dialog):**
+
+| | Always | |
+|---|---|---|
+| Driver | Auto: python-oracledb, fallback Qt OCI | Bulk fetch with inline LOBs |
+| Geometry decoding | Local decoder where verified | Unverifiable shapes still go to Esri |
+| Versioned view | `<TABLE>_EVW` when it exists; layer name ends with **EVW** | Hybrid read keeps it fast |
+| Geometry type | Auto-detected | |
+| Domain / subtype descriptions | On, read again each time the project is opened | Table shows descriptions, queries use codes |
+| Exact data extent | On, recomputed in the background each time the project is opened | Needed for the index/scan choice; data is live |
+| `<FIELD>_DESC` fields | Not added | Descriptions are shown instead of codes |
 | Timing log | Off | |
 | Connection pool | up to 64 sessions | Room for several layers drawing in parallel |
 
-> **Note for the DBA:** with these defaults, drawing one large layer can use up to 4 sessions. If that's too many for a shared database, lower *Parallel sessions* (1 = a single session).
+> **Note for the DBA:** drawing one large layer can use up to 4 sessions by default. If that's too many for a shared database, lower *Parallel sessions* (1 = a single session).
 
 
 ---
@@ -538,7 +557,7 @@ Add-layer dialog → **Domain / subtype descriptions** (ticked by default). The 
 - the **coded-value domain items**: code → description.
 
 ### A: description fields (raw values kept)
-Every field that has a domain gets a text field **`<FIELD>_DESC`**, and the subtype field gets **`<SUBTYPE>_DESC`** with the subtype names. For each feature:
+*(Since 1.7 not offered in the dialog: the table shows descriptions instead of codes - see B. A layer source with `stdesc='1'` still gets these fields.)* Every field that has a domain gets a text field **`<FIELD>_DESC`**, and the subtype field gets **`<SUBTYPE>_DESC`** with the subtype names. For each feature:
 
 ```
 (feature's subtype code, field)  →  domain  →  code  →  description
@@ -553,7 +572,7 @@ Applied automatically to **every** ST Geometry layer with descriptions that ente
 
 Raw fields whose domain is **the same for every subtype**, and the subtype field itself, also get a QGIS **Value Map** widget, so the attribute table and forms show descriptions instead of codes. Fields whose domain **differs between subtypes** don't get one: QGIS gives a field only one value list, so a value map there would be wrong for some features. Their `_DESC` field is exact.
 
-**What you see:** the attribute table and forms show the description instead of the code (Value Map); *Filter… / Query Builder* lists values as `code - description` and inserts the code (`TYPE = 11`); the expression builder shows `description [code]`. Where a code means different things per subtype, all meanings are shown (`Res-1 / Com-1`); tick *Also add <FIELD>_DESC text fields* for the exact per-feature description.
+**What you see:** the attribute table and forms show the description instead of the code (Value Map); *Filter… / Query Builder* lists values as `code - description` and inserts the code (`TYPE = 11`); the expression builder shows `description [code]`. Where a code means different things per subtype, all meanings are shown (`Res-1 / Com-1`). The **Scheme** tab shows which domain each subtype uses.
 
 The raw values are never changed. If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
 
@@ -566,7 +585,7 @@ Geodatabases created with ArcSDE XML storage (`XML_COLUMN_STORAGE = SDE_XML`) ke
 
 ## 23. Run tests (self-check on your database)
 
-Advanced settings → **Run tests** checks the selected table end to end and prints one line per check: **OK**, **INFO** (works, with a note), **WARNING** (works, but slower or incomplete) or **PROBLEM** (with the reason and what to do).
+Layers tab → **Run tests** checks the selected table end to end and prints one line per check: **OK**, **INFO** (works, with a note), **WARNING** (works, but slower or incomplete) or **PROBLEM** (with the reason and what to do).
 
 | Check | What it verifies |
 |---|---|

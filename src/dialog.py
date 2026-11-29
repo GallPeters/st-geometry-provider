@@ -5,11 +5,12 @@ import time
 import traceback
 
 from qgis.core import (QgsDataSourceUri, QgsVectorLayer, QgsProject, QgsFeatureRequest, QgsRectangle, QgsFeature)
-from qgis.PyQt.QtCore import Qt
-from qgis.gui import QgsCollapsibleGroupBox
+from qgis.PyQt.QtCore import Qt, QTimer
+from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QPushButton, QLineEdit,
                                  QTreeWidget, QTreeWidgetItem, QCheckBox, QLabel, QMessageBox, QAbstractItemView,
-                                 QApplication, QPlainTextEdit, QSpinBox, QDoubleSpinBox)
+                                 QApplication, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QTabWidget, QWidget,
+                                 QGroupBox, QToolButton, QMenu, QSplitter, QTableWidget, QTableWidgetItem)
 
 from . import compat as C
 from . import backend as B
@@ -25,9 +26,14 @@ WHERE c.data_type = 'ST_GEOMETRY'
 ORDER BY c.owner, c.table_name
 """
 
-_BACKENDS = [("auto", "Auto (python-oracledb, fallback Qt OCI)"),
-             ("oracledb", "python-oracledb only"),
-             ("qsql", "Qt OCI driver only (slower)")]
+def repaint_layers():
+    """Redraw every ST Geometry layer of the project (a general setting changed)."""
+    for lyr in QgsProject.instance().mapLayers().values():
+        try:
+            if lyr.providerType() == PROVIDER_KEY:
+                lyr.triggerRepaint()
+        except Exception:
+            pass
 
 
 def self_cols_name(d, fields):
@@ -64,27 +70,66 @@ def show_text(parent, title, text):
 
 
 class AddLayerDialog(QDialog):
+    """Three tabs: Layers (list + add, with the options fixed when a layer is added), General settings
+    (applied at once to every ST Geometry layer in the project) and Scheme (feature classes, fields,
+    subtypes and domains of the geodatabase)."""
+
     def __init__(self, iface, parent=None):
         super().__init__(parent)
         self.iface = iface
-        self.setWindowTitle("ST Geometry Provider - add Esri ST_Geometry layer(s)")
-        self.resize(820, 560)
+        self.setWindowTitle("ST Geometry Provider")
+        self.resize(900, 620)
         lay = QVBoxLayout(self)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("QGIS Oracle connection:"))
+        row.addWidget(QLabel("Connection:"))
         self.conn_combo = QComboBox()
         row.addWidget(self.conn_combo, 1)
+        lay.addLayout(row)
+
+        self._repaint_timer = QTimer(self)
+        self._repaint_timer.setSingleShot(True)
+        self._repaint_timer.setInterval(300)
+        self._repaint_timer.timeout.connect(repaint_layers)
+
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        self.tabs.addTab(self._layers_tab(), "Layers")
+        self.tabs.addTab(self._general_tab(), "General settings")
+        self.tabs.addTab(self._scheme_tab(), "Scheme")
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        lay.addWidget(self.status)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        self.btn_close = QPushButton("Close")
+        btns.addWidget(self.btn_close)
+        lay.addLayout(btns)
+        self.btn_close.clicked.connect(self.reject)
+
+        for n in B.config_connection_names():
+            self.conn_combo.addItem("%s   [connections.json]" % n, ("cfg", n))
+        for n in B.oracle_connection_names():
+            self.conn_combo.addItem(n, ("qgis", n))
+        if self.conn_combo.count() == 0:
+            self.status.setText("No connections: fill connections.json in the plugin folder, "
+                                "or create one in Browser > Oracle > New Connection.")
+        self.conn_combo.currentIndexChanged.connect(self._conn_changed)
+        self.tabs.currentChanged.connect(self._tab_changed)
+
+    # ------------------------------------------------------------------ tab 1: layers
+    def _layers_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("filter by owner / table name")
+        row.addWidget(QLabel("Search:"))
+        row.addWidget(self.search, 1)
         self.btn_list = QPushButton("List tables")
         row.addWidget(self.btn_list)
         lay.addLayout(row)
-
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Search:"))
-        self.search = QLineEdit()
-        self.search.setPlaceholderText("filter by owner / table name")
-        row2.addWidget(self.search, 1)
-        lay.addLayout(row2)
 
         self.tree = QTreeWidget()
         self.tree.setHeaderLabels(["Owner", "Table", "Geometry column", "Rows (stats)"])
@@ -93,81 +138,96 @@ class AddLayerDialog(QDialog):
         self.tree.setSortingEnabled(True)
         lay.addWidget(self.tree, 1)
 
-        grid = QGridLayout()
+        box = QGroupBox("Options of the layers being added (fixed for each layer once it is added)")
+        grid = QGridLayout(box)
         self.chk_2d = QCheckBox("Force 2D (drop Z/M)")
         self.chk_2d.setChecked(True)                    # fastest: smaller geometries, no Z verification needed
-        self.chk_evw = QCheckBox("Read through versioned view (<TABLE>_EVW) when it exists")
-        self.gtype = QComboBox()
-        for v, t in (("auto", "Auto-detect"), ("polygon", "Polygon"), ("line", "Line"), ("point", "Point")):
-            self.gtype.addItem(t, v)
-        self.backend_combo = QComboBox()
-        for v, t in _BACKENDS:
-            self.backend_combo.addItem(t, v)
-        cur = B.backend_pref()
-        self.backend_combo.setCurrentIndex([v for v, _ in _BACKENDS].index(cur))
-        grid.addWidget(self.chk_2d, 0, 0)
-        grid.addWidget(self.chk_evw, 0, 1, 1, 3)
-        grid.addWidget(QLabel("Geometry type:"), 1, 0)
-        grid.addWidget(self.gtype, 1, 1)
+        grid.addWidget(self.chk_2d, 0, 0, 1, 2)
         self.geom_as = QComboBox()
         for v, t in (("", "Polygons (as stored)"), ("boundary", "Lines - polygon boundaries"),
                      ("point", "Points - centroid, kept inside the polygon")):
             self.geom_as.addItem(t, v)
-        self.geom_as.setToolTip("For polygon tables: load the boundaries (all rings, holes included) as lines, "
-                                "or one point per feature (centroid; if it falls outside the polygon, a point "
-                                "on the surface is used). The same table can be added several times.")
-        grid.addWidget(QLabel("Load polygons as:"), 7, 0)
-        grid.addWidget(self.geom_as, 7, 1)
-        grid.addWidget(QLabel("Driver:"), 1, 2)
-        grid.addWidget(self.backend_combo, 1, 3)
+        self.geom_as.setToolTip("Polygon tables only (ignored for other tables): load the boundaries (all rings, "
+                                "holes included) as lines, or one point per feature (centroid; if it falls outside "
+                                "the polygon, a point on the surface). The same table can be added several times.")
+        grid.addWidget(QLabel("Load polygons as:"), 1, 0)
+        grid.addWidget(self.geom_as, 1, 1)
+        self.arcs = QComboBox()
+        self.arcs.addItem("Off - ArcGIS densified shape (fastest)", "off")
+        self.arcs.addItem("On - QGIS segments them (Options > Rendering > Curve segmentation)", "curves")
+        self.arcs.addItem("On - segmented by the plugin (tolerance in General settings)", "segmentize")
+        self.arcs.setToolTip("Arcs are read from SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA and verified against the "
+                             "ST shape when the layer is added. Drawing them can be switched off for all layers "
+                             "in General settings.")
+        grid.addWidget(QLabel("Arcs (true curves):"), 2, 0)
+        grid.addWidget(self.arcs, 2, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addWidget(box)
+        note = QLabel("Always: the versioned view (<TABLE>_EVW) when the table has one (\"EVW\" in the layer name); "
+                      "domain and subtype descriptions instead of codes; exact data extent. Descriptions and "
+                      "extent are read again each time the project is opened.")
+        note.setWordWrap(True)
+        note.setEnabled(False)
+        lay.addWidget(note)
+
+        btns = QHBoxLayout()
+        self.btn_test = QPushButton("Run tests")
+        self.btn_test.setToolTip("Checks the first selected table end to end on the database (connection, decoder, "
+                                 "Esri functions, parallel sessions, versioned view, domains, rendering) and explains "
+                                 "any problem in one sentence.")
+        self.btn_more = QToolButton()
+        self.btn_more.setText("More")
+        self.btn_more.setPopupMode(C.qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
+        menu = QMenu(self.btn_more)
+        self.act_diag = menu.addAction("Diagnostics (first selected)")
+        self.act_bench = menu.addAction("Benchmark current map view (first selected)")
+        self.btn_more.setMenu(menu)
+        self.btn_add = QPushButton("Add selected layer(s)")
+        self.btn_add.setDefault(True)
+        btns.addWidget(self.btn_test)
+        btns.addWidget(self.btn_more)
+        btns.addStretch(1)
+        btns.addWidget(self.btn_add)
+        lay.addLayout(btns)
+
+        self.btn_list.clicked.connect(self.list_tables)
+        self.btn_add.clicked.connect(self.add_layers)
+        self.btn_test.clicked.connect(self.run_tests)
+        self.act_diag.triggered.connect(self.diagnostics)
+        self.act_bench.triggered.connect(self.benchmark)
+        self.search.textChanged.connect(self.apply_filter)
+        self.tree.itemDoubleClicked.connect(lambda *a: self.add_layers())
+        return w
+
+    # ------------------------------------------------------------------ tab 2: general settings
+    def _general_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        info = QLabel("Applied at once to every ST Geometry layer in the project.")
+        info.setWordWrap(True)
+        lay.addWidget(info)
+        grid = QGridLayout()
         self.parallel = QSpinBox()
         self.parallel.setRange(1, 16)
         self.parallel.setValue(B.parallel_degree())
-        self.parallel.setToolTip("Oracle sessions used concurrently for one big map read (python-oracledb only). 1 = off.")
-        grid.addWidget(QLabel("Parallel sessions per layer:"), 2, 0)
-        grid.addWidget(self.parallel, 2, 1)
-        self.chk_timing = QCheckBox("Timing log (one line per map read in Log Messages > ST_Geometry)")
-        self.chk_timing.setChecked(B.timing_enabled())
-        grid.addWidget(self.chk_timing, 2, 2, 1, 2)
-        self.chk_ext = QCheckBox("Exact data extent (computed when adding, then refreshed in the background each time the layer opens)")
-        self.chk_ext.setChecked(True)
-        grid.addWidget(self.chk_ext, 3, 0, 1, 4)
-        self.chk_dom = QCheckBox("Domain / subtype descriptions instead of codes")
-        self.chk_dom.setChecked(True)
-        self.chk_dom.setToolTip("Reads the Esri coded-value domains and subtypes from SDE.GDB_ITEMS. The attribute table "
-                                "and forms show the description instead of the code (Value Map); the query builder "
-                                "lists values as 'code - description' and inserts the code; the expression builder "
-                                "shows 'description [code]'. Stored values and queries stay codes.")
-        grid.addWidget(self.chk_dom, 8, 0, 1, 2)
-        self.chk_desc = QCheckBox("Also add <FIELD>_DESC text fields")
-        self.chk_desc.setChecked(False)
-        self.chk_desc.setToolTip("Adds a text field with the description next to each coded field. Needed only where "
-                                 "the same code means different things per subtype and you need the exact "
-                                 "per-feature description (the table shows all meanings, e.g. 'Res-1 / Com-1').")
-        grid.addWidget(self.chk_desc, 8, 2, 1, 2)
-        self.idx_max = QSpinBox()
-        self.idx_max.setRange(0, 10000000)
-        self.idx_max.setSingleStep(10000)
-        self.idx_max.setSpecialValueText("Auto (10 % of table, min 50,000)")
-        self.idx_max.setValue(B.index_max_rows())
-        self.idx_max.setToolTip("Estimated rows in view above which a plain table scan is used instead of the "
-                                "ST spatial index. Auto (0) = when the view holds more than 10 % of the table "
-                                "(at least 50,000 rows), the measured break-even point. Applies from the next redraw.")
-        grid.addWidget(QLabel("Use plain scan above (est. rows in view):"), 4, 0)
-        grid.addWidget(self.idx_max, 4, 1)
-        self.dec_combo = QComboBox()
-        self.dec_combo.addItem("Local decoder where verified (fast, less DB load)", "auto")
-        self.dec_combo.addItem("Esri st_asbinary on the server", "server")
-        self.dec_combo.setCurrentIndex(0 if B.decoder_pref() == "auto" else 1)
-        self.dec_combo.setToolTip("Decoder choice is checked when a layer is added/opened; re-add layers after changing it.")
-        grid.addWidget(QLabel("Geometry decoding:"), 4, 2)
-        grid.addWidget(self.dec_combo, 4, 3)
+        self.parallel.setToolTip("Oracle sessions used concurrently for one big map read. 1 = off.")
+        grid.addWidget(QLabel("Parallel sessions per layer:"), 0, 0)
+        grid.addWidget(self.parallel, 0, 1)
+        self.scan_pct = QSpinBox()
+        self.scan_pct.setRange(1, 100)
+        self.scan_pct.setSuffix(" % of the table")
+        self.scan_pct.setValue(int(round(B.scan_percent())))
+        self.scan_pct.setToolTip("When the map view holds more than this share of the table's rows, the whole table "
+                                 "is scanned instead of using the ST spatial index (at least %s rows). 10 %% is the "
+                                 "measured break-even point." % format(B.AUTO_SCAN_MIN, ","))
+        grid.addWidget(QLabel("Use plain scan above:"), 1, 0)
+        grid.addWidget(self.scan_pct, 1, 1)
         self.chk_ov = QCheckBox("Fast overview: draw features smaller than")
         self.chk_ov.setChecked(B.overview_enabled())
         self.chk_ov.setToolTip("Map drawing only. Features whose envelope is smaller than the given number of "
                                "screen pixels are drawn as pixel squares, merged in Oracle (one per pixel cell and "
                                "style value) - no geometry is fetched for them. Identify, selection, attribute table, "
-                               "export and processing always get exact geometries. Applies from the next redraw.")
+                               "export and processing always get exact geometries.")
         self.ov_px = QDoubleSpinBox()
         self.ov_px.setRange(0.5, 10.0)
         self.ov_px.setSingleStep(0.5)
@@ -175,16 +235,13 @@ class AddLayerDialog(QDialog):
         self.ov_px.setSuffix(" px")
         self.ov_px.setValue(B.overview_pixels())
         self.ov_px.setEnabled(self.chk_ov.isChecked())
-        grid.addWidget(self.chk_ov, 5, 0)
-        grid.addWidget(self.ov_px, 5, 1)
-        grid.addWidget(QLabel("as pixel cells (map drawing only; identify / selection / export stay exact)"), 5, 2, 1, 2)
-        self.curve_combo = QComboBox()
-        self.curve_combo.addItem("Off - ArcGIS densified shape", "off")
-        self.curve_combo.addItem("True curves - QGIS segments them (Options > Rendering > Curve segmentation)", "curves")
-        self.curve_combo.addItem("True curves segmented by the plugin with:", "segmentize")
-        self.curve_combo.setCurrentIndex(["off", "curves", "segmentize"].index(B.curves_mode()))
-        self.curve_combo.setToolTip("Arcs are read from SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA and verified against the "
-                                    "ST shape when a layer is added. Re-add layers after changing this.")
+        grid.addWidget(self.chk_ov, 2, 0)
+        grid.addWidget(self.ov_px, 2, 1)
+        grid.addWidget(QLabel("as pixel cells (identify / selection / export stay exact)"), 2, 2)
+        self.chk_arcs = QCheckBox("Draw arcs of layers added with arcs")
+        self.chk_arcs.setChecked(B.arcs_drawn())
+        self.chk_arcs.setToolTip("Off: every layer is drawn with the ArcGIS densified shape (fastest).")
+        grid.addWidget(self.chk_arcs, 3, 0, 1, 3)
         ctype, cval = B.curve_tolerance()
         self.curve_type = QComboBox()
         self.curve_type.addItem("max angle (degrees)", "angle")
@@ -194,90 +251,242 @@ class AddLayerDialog(QDialog):
         self.curve_val.setDecimals(3)
         self.curve_val.setRange(0.001, 90.0)
         self.curve_val.setValue(cval)
-        grid.addWidget(QLabel("Arcs (true curves):"), 6, 0)
-        grid.addWidget(self.curve_combo, 6, 1)
-        grid.addWidget(self.curve_type, 6, 2)
-        grid.addWidget(self.curve_val, 6, 3)
-
-        def _curve_ui(*_):
-            seg = self.curve_combo.currentData() == "segmentize"
-            self.curve_type.setEnabled(seg)
-            self.curve_val.setEnabled(seg)
-        _curve_ui()
-        self.curve_combo.currentIndexChanged.connect(lambda *_: (B.set_curves_mode(self.curve_combo.currentData()), _curve_ui()))
-        self.curve_type.currentIndexChanged.connect(
-            lambda *_: B.set_curve_tolerance(self.curve_type.currentData(), self.curve_val.value()))
-        self.curve_val.valueChanged.connect(
-            lambda v: B.set_curve_tolerance(self.curve_type.currentData(), v))
-        # ---- everything except "list tables" and "add" lives in a collapsible Advanced box
-        self.adv = QgsCollapsibleGroupBox("Advanced settings")
-        self.adv.setObjectName("stgeometry_advanced")
-        try:
-            self.adv.setSaveCollapsedState(False)
-        except Exception:
-            pass
-        adv_lay = QVBoxLayout(self.adv)
-        adv_lay.addLayout(grid)
-        adv_btns = QHBoxLayout()
-        adv_lay.addLayout(adv_btns)
-        lay.addWidget(self.adv)
-
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-        lay.addWidget(self.status)
-
+        grid.addWidget(QLabel("Arc segmentation (layers added with \"segmented by the plugin\"):"), 4, 0)
+        grid.addWidget(self.curve_type, 4, 1)
+        grid.addWidget(self.curve_val, 4, 2)
+        grid.setColumnStretch(3, 1)
+        lay.addLayout(grid)
+        lay.addStretch(1)
         btns = QHBoxLayout()
-        self.btn_tune = QPushButton("Tune on current map view")
-        self.btn_tune.setToolTip("Renders the current map view with the first selected table using each combination "
-                                 "of parallel sessions (1/4/8) and fast overview (off/on), and applies the fastest.")
-        self.btn_test = QPushButton("Run tests")
-        self.btn_test.setToolTip("Checks the first selected table end to end on the database (connection, decoder, "
-                                 "Esri functions, parallel sessions, versioned view, domains, rendering) and explains "
-                                 "any problem in one sentence.")
         self.btn_fast = QPushButton("Fastest settings")
-        self.btn_fast.setToolTip("Apply the fastest load/render configuration to every option in this dialog")
-        self.btn_diag = QPushButton("Diagnostics (first selected)")
-        self.btn_bench = QPushButton("Benchmark current map view (first selected)")
-        self.btn_add = QPushButton("Add selected layer(s)")
-        self.btn_close = QPushButton("Close")
-        adv_btns.addWidget(self.btn_test)
-        adv_btns.addWidget(self.btn_fast)
-        adv_btns.addWidget(self.btn_tune)
-        adv_btns.addWidget(self.btn_diag)
-        adv_btns.addWidget(self.btn_bench)
-        adv_btns.addStretch(1)
+        self.btn_fast.setToolTip("Parallel sessions, plain-scan threshold and fast overview set to the fastest "
+                                 "configuration (arcs are left as they are).")
+        self.btn_tune = QPushButton("Tune on current map view")
+        self.btn_tune.setToolTip("Renders the current map view with the table selected in the Layers tab using each "
+                                 "combination of parallel sessions (1/4/8) and fast overview (off/on), and applies "
+                                 "the fastest.")
+        btns.addWidget(self.btn_fast)
+        btns.addWidget(self.btn_tune)
         btns.addStretch(1)
-        btns.addWidget(self.btn_add)
-        btns.addWidget(self.btn_close)
         lay.addLayout(btns)
-        self.adv.setCollapsed(True)                    # opens showing only: connection, list, add
 
-        self.btn_list.clicked.connect(self.list_tables)
-        self.btn_add.clicked.connect(self.add_layers)
-        self.btn_diag.clicked.connect(self.diagnostics)
+        def _arcs_ui(*_):
+            self.curve_type.setEnabled(self.chk_arcs.isChecked())
+            self.curve_val.setEnabled(self.chk_arcs.isChecked())
+        _arcs_ui()
+        self.parallel.valueChanged.connect(lambda v: (B.set_parallel_degree(v), self._changed()))
+        self.scan_pct.valueChanged.connect(lambda v: (B.set_scan_percent(v), self._changed()))
+        self.chk_ov.toggled.connect(lambda on: (B.set_overview(on), self.ov_px.setEnabled(on), self._changed()))
+        self.ov_px.valueChanged.connect(lambda v: (B.set_overview_pixels(v), self._changed()))
+        self.chk_arcs.toggled.connect(lambda on: (B.set_arcs_drawn(on), _arcs_ui(), self._changed()))
+        self.curve_type.currentIndexChanged.connect(
+            lambda *_: (B.set_curve_tolerance(self.curve_type.currentData(), self.curve_val.value()), self._changed()))
+        self.curve_val.valueChanged.connect(
+            lambda v: (B.set_curve_tolerance(self.curve_type.currentData(), v), self._changed()))
         self.btn_fast.clicked.connect(self.apply_fastest)
-        self.btn_test.clicked.connect(self.run_tests)
         self.btn_tune.clicked.connect(self.tune)
-        self.btn_bench.clicked.connect(self.benchmark)
-        self.btn_close.clicked.connect(self.reject)
-        self.search.textChanged.connect(self.apply_filter)
-        self.tree.itemDoubleClicked.connect(lambda *a: self.add_layers())
-        self.backend_combo.currentIndexChanged.connect(self._backend_changed)
-        self.parallel.valueChanged.connect(lambda v: B.set_parallel_degree(v))
-        self.chk_timing.toggled.connect(lambda on: B.set_timing(on))
-        self.idx_max.valueChanged.connect(lambda v: B.set_index_max_rows(v))
-        self.dec_combo.currentIndexChanged.connect(lambda *_: B.set_decoder_pref(self.dec_combo.currentData()))
-        self.chk_ov.toggled.connect(lambda on: B.set_overview(on))
-        self.chk_ov.toggled.connect(self.ov_px.setEnabled)
-        self.ov_px.valueChanged.connect(lambda v: B.set_overview_pixels(v))
+        return w
 
-        for n in B.config_connection_names():
-            self.conn_combo.addItem("%s   [connections.json]" % n, ("cfg", n))
-        for n in B.oracle_connection_names():
-            self.conn_combo.addItem(n, ("qgis", n))
-        if self.conn_combo.count() == 0:
-            self.status.setText("No connections: fill connections.json in the plugin folder, "
-                                "or create one in Browser > Oracle > New Connection.")
+    def _changed(self):
+        """A general setting changed: redraw every ST Geometry layer (once, after the last change)."""
+        self._repaint_timer.start()
+
+    # ------------------------------------------------------------------ tab 3: scheme
+    def _scheme_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        row = QHBoxLayout()
+        self.sch_search = QLineEdit()
+        self.sch_search.setPlaceholderText("filter feature classes, tables and domains")
+        row.addWidget(QLabel("Search:"))
+        row.addWidget(self.sch_search, 1)
+        self.btn_sch_refresh = QPushButton("Refresh")
+        self.btn_sch_refresh.setToolTip("Read the scheme from the database again (also done each time a project "
+                                        "is opened).")
+        row.addWidget(self.btn_sch_refresh)
+        lay.addLayout(row)
+        split = QSplitter(C.qenum(Qt, "Orientation", "Horizontal"))
+        self.sch_items = QTreeWidget()
+        self.sch_items.setHeaderLabels(["Name", "Kind"])
+        self.sch_items.setRootIsDecorated(False)
+        split.addWidget(self.sch_items)
+        right = QSplitter(C.qenum(Qt, "Orientation", "Vertical"))
+        top = QWidget()
+        tl = QVBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        self.sch_title = QLabel("Select a feature class or table: its fields (rows), subtypes (columns) and the "
+                                "domain of each field in each subtype. Click a domain to see its values.")
+        self.sch_title.setWordWrap(True)
+        tl.addWidget(self.sch_title)
+        self.sch_grid = QTableWidget()
+        self.sch_grid.setEditTriggers(C.qenum(QAbstractItemView, "EditTrigger", "NoEditTriggers"))
+        tl.addWidget(self.sch_grid, 1)
+        right.addWidget(top)
+        bottom = QWidget()
+        bl = QVBoxLayout(bottom)
+        bl.setContentsMargins(0, 0, 0, 0)
+        self.dom_title = QLabel("")
+        self.dom_title.setWordWrap(True)
+        bl.addWidget(self.dom_title)
+        self.dom_grid = QTableWidget()
+        self.dom_grid.setEditTriggers(C.qenum(QAbstractItemView, "EditTrigger", "NoEditTriggers"))
+        self.dom_grid.verticalHeader().setVisible(False)
+        bl.addWidget(self.dom_grid, 1)
+        right.addWidget(bottom)
+        right.setStretchFactor(0, 3)
+        right.setStretchFactor(1, 2)
+        split.addWidget(right)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 3)
+        lay.addWidget(split, 1)
+        self._sch_shown = None          # (connection, generation) of the list shown
+        self.sch_search.textChanged.connect(self._sch_filter)
+        self.btn_sch_refresh.clicked.connect(lambda: self.load_scheme(force=True))
+        self.sch_items.currentItemChanged.connect(lambda cur, prev: self._sch_open(cur))
+        self.sch_grid.cellClicked.connect(self._sch_cell)
+        return w
+
+    def _tab_changed(self, i):
+        if i == 2:
+            self.load_scheme()
+
+    def _conn_changed(self, *_):
+        self.tree.clear()
+        if self.tabs.currentIndex() == 2:
+            self.load_scheme()
+
+    def _sch_conn(self):
+        be = B.get_backend(self._conn_uri())
+        return be, id(be)
+
+    def _sch_read(self, fn):
+        be, cid = self._sch_conn()
+        conn = be.acquire()
+        try:
+            return fn(conn, cid)
+        finally:
+            conn.close()
+
+    def load_scheme(self, force=False):
+        """Fill the item list (again when a project was opened since, or on Refresh)."""
+        from . import schema as S
+        if not self.conn_combo.currentText():
+            return
+        if force:
+            S.clear()
+        state = (self.conn_combo.currentText(), S.GENERATION[0])
+        if state == self._sch_shown:
+            return
+        self.sch_items.clear()
+        for g in (self.sch_grid, self.dom_grid):
+            g.clear()
+            g.setRowCount(0)
+            g.setColumnCount(0)
+        self.dom_title.setText("")
+        try:
+            with _Busy():
+                items = self._sch_read(S.list_items)
+        except Exception as e:
+            C.log("Scheme not readable: %s\n%s" % (e, traceback.format_exc()), "warning")
+            self.status.setText("Scheme not readable: %s" % e)
+            return
+        for name, kind in items:
+            self.sch_items.addTopLevelItem(QTreeWidgetItem([name, kind]))
+        self.sch_items.resizeColumnToContents(0)
+        self._sch_shown = state
+        n = {}
+        for _, k in items:
+            n[k] = n.get(k, 0) + 1
+        self.status.setText(("Scheme: %s." % ", ".join("%d x %s" % (v, k) for k, v in n.items())) if n
+                            else "Scheme: no feature classes, tables or domains visible.")
+        self._sch_filter()
+
+    def _sch_filter(self, *_):
+        txt = self.sch_search.text().strip().upper()
+        for i in range(self.sch_items.topLevelItemCount()):
+            it = self.sch_items.topLevelItem(i)
+            it.setHidden(bool(txt) and txt not in it.text(0).upper())
+
+    def _sch_open(self, it):
+        if it is None:
+            return
+        from . import schema as S
+        if it.text(1) == S.KIND_DOMAIN:
+            self.show_domain(it.text(0))
+        else:
+            self.show_table(it.text(0))
+
+    def show_table(self, name):
+        from . import schema as S
+        try:
+            with _Busy():
+                ts = self._sch_read(lambda conn, cid: S.table_scheme(conn, name, cid))
+        except Exception as e:
+            self.sch_title.setText("%s: %s" % (name, e))
+            return
+        g = self.sch_grid
+        g.clear()
+        cols = [(c, "%s - %s" % (c, n)) for c, n in ts.subtypes] or [(None, "Domain")]
+        g.setColumnCount(len(cols))
+        g.setRowCount(len(ts.fields))
+        g.setHorizontalHeaderLabels([h for _, h in cols])
+        g.setVerticalHeaderLabels([f[0] for f in ts.fields])
+        role = C.qenum(Qt, "ItemDataRole", "UserRole")
+        for r, (fname, alias, ftype, _d) in enumerate(ts.fields):
+            hdr = g.verticalHeaderItem(r)
+            if hdr is not None:
+                hdr.setToolTip("%s%s%s" % (fname, (" (%s)" % alias) if alias and alias != fname else "",
+                                           (" - %s" % ftype) if ftype else ""))
+            is_sub = bool(ts.subtype_field) and fname.upper() == ts.subtype_field.upper()
+            for c, (code, _h) in enumerate(cols):
+                if is_sub:
+                    item = QTableWidgetItem("(subtype field)")
+                    item.setForeground(QColor("#808080"))
+                else:
+                    dn = ts.domain(fname, code)
+                    item = QTableWidgetItem(dn)
+                    if dn:
+                        item.setForeground(QColor("#1a5fb4"))
+                        f = item.font()
+                        f.setUnderline(True)
+                        item.setFont(f)
+                        item.setToolTip("Click to see the values of %s" % dn)
+                        item.setData(role, dn)
+                g.setItem(r, c, item)
+        g.resizeColumnsToContents()
+        sub = ("subtype field %s, %d subtype(s)%s" % (ts.subtype_field, len(ts.subtypes),
+                                                       (", default %s" % ts.default_subtype) if ts.default_subtype else "")
+               if ts.subtypes else "no subtypes")
+        self.sch_title.setText("%s: %d field(s), %s. Click a domain to see its values." % (name, len(ts.fields), sub))
+
+    def _sch_cell(self, r, c):
+        it = self.sch_grid.item(r, c)
+        dn = it.data(C.qenum(Qt, "ItemDataRole", "UserRole")) if it is not None else None
+        if dn:
+            self.show_domain(str(dn))
+
+    def show_domain(self, name):
+        from . import schema as S
+        try:
+            with _Busy():
+                ds = self._sch_read(lambda conn, cid: S.domain_scheme(conn, name, cid))
+        except Exception as e:
+            self.dom_title.setText("%s: %s" % (name, e))
+            return
+        g = self.dom_grid
+        g.clear()
+        g.setColumnCount(2)
+        g.setRowCount(len(ds.values))
+        g.setHorizontalHeaderLabels(["Code", "Description"] if ds.kind == "coded" else ["", "Value"])
+        for r, (a, b) in enumerate(ds.values):
+            g.setItem(r, 0, QTableWidgetItem(str(a)))
+            g.setItem(r, 1, QTableWidgetItem(str(b)))
+        g.resizeColumnsToContents()
+        kind = {"coded": "coded values", "range": "range"}.get(ds.kind, ds.kind)
+        self.dom_title.setText("Domain %s (%s%s)%s%s" % (
+            name, kind, (", %s" % ds.field_type) if ds.field_type else "",
+            (" - %s" % ds.description) if ds.description else "",
+            (": %d value(s)" % len(ds.values)) if ds.kind == "coded" else ""))
 
     # ------------------------------------------------------------------
     def tune(self):
@@ -355,27 +564,15 @@ class AddLayerDialog(QDialog):
         show_text(self, "ST Geometry Provider - tests", text)
 
     def apply_fastest(self):
-        """Fastest configuration: saved settings + the per-layer options of this dialog."""
+        """Fastest general settings (applied to every ST Geometry layer at once)."""
         B.reset_fast_defaults()
         F = B.FAST
-        self.backend_combo.setCurrentIndex([v for v, _ in _BACKENDS].index(F["backend"]))
         self.parallel.setValue(F["parallel"])
-        self.idx_max.setValue(F["index_max_rows"])
-        self.dec_combo.setCurrentIndex(0)
+        self.scan_pct.setValue(int(F["scan_pct"]))
         self.chk_ov.setChecked(F["overview"])
         self.ov_px.setValue(F["overview_px"])
-        self.curve_combo.setCurrentIndex(0)
-        self.chk_timing.setChecked(F["timing"])
-        self.chk_2d.setChecked(True)
-        self.chk_evw.setChecked(False)
-        self.chk_ext.setChecked(True)
-        self.chk_dom.setChecked(True)
-        self.chk_desc.setChecked(False)
-        self.gtype.setCurrentIndex(0)
-        self.status.setText("Fastest settings applied (re-add layers that were added with other options).")
-
-    def _backend_changed(self, *_):
-        B.set_backend_pref(self.backend_combo.currentData())
+        self._changed()
+        self.status.setText("Fastest settings applied to every ST Geometry layer.")
 
     def _conn(self):
         d = self.conn_combo.currentData()
@@ -432,33 +629,41 @@ class AddLayerDialog(QDialog):
         return [it for it in self.tree.selectedItems() if not it.isHidden()]
 
     def _layer_uri(self, it):
+        """Source of a new layer: the options of the Layers tab + the fixed ones (versioned view when there
+        is one, domain/subtype descriptions, exact extent - refreshed each time the project opens)."""
         u = self._conn_uri()
         u.setDataSource(it.text(0), it.text(1), it.text(2), "", "")
         if self.chk_2d.isChecked():
             u.setParam("stforce2d", "1")
-        if self.chk_evw.isChecked():
-            u.setParam("stevw", "1")
-        gt = self.gtype.currentData()
-        if gt and gt != "auto":
-            u.setParam("stgeomtype", gt)
-        if self.chk_ext.isChecked():
-            u.setParam("stcalcext", "1")
-        if self.chk_dom.isChecked():
-            u.setParam("stdomains", "1")
-            if self.chk_desc.isChecked():
-                u.setParam("stdesc", "1")
+        u.setParam("stevw", "1")
+        u.setParam("stcalcext", "1")
+        u.setParam("stdomains", "1")
         ga = self.geom_as.currentData()
         if ga:
             u.setParam("stgeomas", ga)
+        arcs = self.arcs.currentData()
+        if arcs and arcs != "off":
+            u.setParam("starcs", arcs)
         return u.uri(False)
 
-    def _make_layer(self, it):
-        name = it.text(1)
-        ga = self.geom_as.currentData()
+    @staticmethod
+    def _layer_name(table, layer):
+        """TABLE, + ' EVW' when read through the versioned view, + (lines)/(points) when polygons are
+        loaded that way."""
+        pr = layer.dataProvider()
+        name = table
+        if str(getattr(pr, "_relation", "")).upper().endswith('_EVW"'):
+            name += " EVW"
+        ga = getattr(pr, "_geom_as", "")
         if ga:
             name += " (lines)" if ga == "boundary" else " (points)"
-        layer = QgsVectorLayer(self._layer_uri(it), name, PROVIDER_KEY)
+        return name
+
+    def _make_layer(self, it):
+        layer = QgsVectorLayer(self._layer_uri(it), it.text(1), PROVIDER_KEY)
         if layer.isValid():
+            name = self._layer_name(it.text(1), layer)
+            layer.setName(name)
             # re-create the layer from the provider's completed source (key, type, CRS, exact extent)
             # so the project saves it and reopening needs no detection at all
             try:

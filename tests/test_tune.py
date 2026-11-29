@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_integration.py"), encoding="utf-8").read()
 src = src.replace("app = QgsApplication([], False)", "app = QgsApplication([], True)")
 exec(src.split("# ------------------------------------------------------------------ tests")[0])
-from qgis.core import QgsMapSettings
+from qgis.core import QgsMapSettings, QgsDataSourceUri
 from qgis.PyQt.QtWidgets import QTreeWidgetItem
 import src.dialog as DL
 
@@ -47,13 +47,69 @@ it.setSelected(True)
 
 dlg.show()
 QgsApplication.processEvents()
-check("dialog opens with Advanced settings collapsed (only connection, list, add visible)",
-      dlg.adv.isCollapsed() and dlg.tree.isVisible() and dlg.btn_add.isVisible() and dlg.btn_list.isVisible()
-      and not any(w.isVisible() for w in (dlg.parallel, dlg.chk_ov, dlg.chk_dom, dlg.btn_tune, dlg.btn_fast, dlg.btn_diag)))
-dlg.adv.setCollapsed(False)
+check("three tabs: Layers, General settings, Scheme",
+      [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Layers", "General settings", "Scheme"])
+check("Layers tab: list, add and the load-time options shown (not hidden)",
+      all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as, dlg.arcs, dlg.btn_test))
+      and not dlg.parallel.isVisible())
+check("options without a user choice are gone (driver, decoder, timing, EVW, type, domains, extent, _DESC)",
+      not any(hasattr(dlg, n) for n in ("backend_combo", "dec_combo", "chk_timing", "chk_evw", "gtype", "chk_dom",
+                                        "chk_ext", "chk_desc", "idx_max", "adv")))
+dlg.tabs.setCurrentIndex(1)
 QgsApplication.processEvents()
-check("expanding Advanced settings shows every option and tool",
-      all(w.isVisible() for w in (dlg.parallel, dlg.chk_ov, dlg.chk_dom, dlg.chk_evw, dlg.idx_max, dlg.btn_tune, dlg.btn_fast)))
+check("General settings tab: parallel, plain scan %, overview + px, draw arcs + tolerance",
+      all(w.isVisible() for w in (dlg.parallel, dlg.scan_pct, dlg.chk_ov, dlg.ov_px, dlg.chk_arcs, dlg.curve_type,
+                                  dlg.curve_val, dlg.btn_fast, dlg.btn_tune)) and dlg.scan_pct.suffix().strip().startswith("%"))
+dlg.tabs.setCurrentIndex(0)
+
+# general settings apply at once to every ST Geometry layer of the project
+from qgis.core import QgsProject
+QgsProject.instance().addMapLayer(ref)
+reps = []
+ref.repaintRequested.connect(lambda *a: reps.append(1))
+dlg.parallel.setValue(3)
+dlg.scan_pct.setValue(25)
+t0 = __import__("time").time()
+while not reps and __import__("time").time() - t0 < 3:
+    QgsApplication.processEvents()
+srcf = P.StFeatureSource(ref.dataProvider())
+check("general settings: saved, used by existing layers, layers redrawn",
+      B.parallel_degree() == 3 and B.scan_percent() == 25 and srcf.parallel == 3 and srcf.scan_pct == 25 and bool(reps),
+      "parallel %d scan %s repaints %d" % (srcf.parallel, srcf.scan_pct, len(reps)))
+check("plain-scan threshold in % of the table (min 50,000 rows)",
+      B.scan_threshold(0, 1000000, 25) == 250000 and B.scan_threshold(0, 1000, 25) == 50000)
+QgsProject.instance().removeMapLayer(ref.id())
+ref = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1'", "ref", "stgeometry")
+
+# new layers: fixed options always set, load-time options from the Layers tab
+dlg.chk_2d.setChecked(False)
+dlg.arcs.setCurrentIndex(2)
+u = QgsDataSourceUri(dlg._layer_uri(it))
+check("new layer source: EVW, domains and exact extent always; arcs / 2D as chosen",
+      u.param("stevw") == "1" and u.param("stdomains") == "1" and u.param("stcalcext") == "1"
+      and u.param("starcs") == "segmentize" and not u.hasParam("stforce2d") and not u.hasParam("stdesc"), u.uri(False))
+dlg.chk_2d.setChecked(True)
+dlg.arcs.setCurrentIndex(0)
+check("arcs off -> no starcs in the source", not QgsDataSourceUri(dlg._layer_uri(it)).hasParam("starcs"))
+nl = dlg._make_layer(it)
+evw = str(getattr(nl.dataProvider(), "_relation", "")).upper().endswith('_EVW"')
+check("layer name: TABLE + ' EVW' exactly when read through the versioned view",
+      nl.isValid() and nl.name() == ("BLDG EVW" if evw else "BLDG"), "%s (EVW %s)" % (nl.name(), evw))
+_q0 = FakeConn.query
+
+
+def _no_evw(self, sql, params=None, arraysize=1000):
+    if "ALL_VIEWS" in " ".join(sql.split()).upper():
+        return FakeRows(["C"], [(0,)])
+    return _q0(self, sql, params, arraysize)
+
+
+FakeConn.query = _no_evw
+nl = dlg._make_layer(it)
+FakeConn.query = _q0
+check("table without a versioned view: plain name, read from the table", nl.isValid() and nl.name() == "BLDG"
+      and not str(getattr(nl.dataProvider(), "_relation", "")).upper().endswith('_EVW"'), nl.name())
+
 dlg.hide()
 B.set_parallel_degree(1)
 B.set_overview(False)
@@ -68,43 +124,48 @@ check("tune: fastest combination applied", "APPLIED" in text
 
 B.set_parallel_degree(1)
 B.set_overview(False)
+B.set_scan_percent(40)
 dlg.apply_fastest()
-check("fastest settings: defaults applied", B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled()
-      and dlg.chk_2d.isChecked(), "parallel %d" % B.parallel_degree())
-check("fastest settings: threshold Auto shown in the dialog",
-      B.index_max_rows() == 0 and dlg.idx_max.value() == 0 and dlg.idx_max.text().startswith("Auto"), dlg.idx_max.text())
-check("fastest settings: every option at its fastest value",
-      B.backend_pref() == "auto" and B.decoder_pref() == "auto" and B.curves_mode() == "off" and B.overview_pixels() == 1.0
-      and not B.timing_enabled() and dlg.dec_combo.currentData() == "auto" and dlg.curve_combo.currentData() == "off"
-      and dlg.chk_ext.isChecked() and not dlg.chk_evw.isChecked() and dlg.ov_px.isEnabled())
+check("fastest settings: general settings at their fastest values",
+      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.overview_pixels() == 1.0
+      and B.scan_percent() == 10 and dlg.scan_pct.value() == 10 and dlg.parallel.value() == B.FAST["parallel"],
+      "parallel %d" % B.parallel_degree())
 
-# --- any machine: a fresh profile gets the same fastest values as defaults
+# --- fixed defaults: values saved by older versions (driver, decoder, timing ...) are ignored
 from qgis.core import QgsSettings
-for k in ("parallel_v12", "overview", "overview_px", "curves", "decoder", "backend", "index_max_rows", "timing"):
+for k, v in (("backend", "qsql"), ("decoder", "server"), ("timing", "1"), ("index_max_rows", "5000"), ("curves", "curves")):
+    QgsSettings().setValue("stgeometry/" + k, v)
+check("fixed defaults: driver auto, local decoder, no timing log, whatever an older version saved",
+      B.backend_pref() == "auto" and B.decoder_pref() == "auto" and not B.timing_enabled() and B.index_max_rows() == 0
+      and B.curves_mode() == "off")
+dlg.apply_fastest()
+check("'Fastest settings' also removes the settings of older versions",
+      all(QgsSettings().value("stgeometry/" + k) is None for k in ("backend", "decoder", "timing", "index_max_rows", "curves")))
+
+# --- any machine: a fresh profile gets the fastest values as defaults
+for k in ("parallel_v12", "overview", "overview_px", "scan_pct", "arcs"):
     QgsSettings().remove("stgeometry/" + k)
 B._parallel = None
-B._timing = None
-check("fresh profile: defaults == fastest settings",
-      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.index_max_rows() == 0
-      and B.backend_pref() == "auto" and B.decoder_pref() == "auto" and B.curves_mode() == "off" and not B.timing_enabled())
+check("fresh profile: defaults == fastest settings, arcs drawn",
+      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.scan_percent() == 10 and B.arcs_drawn())
 
 # --- any machine: corrupt / odd saved values never break the plugin
-for k, v in (("parallel_v12", "abc"), ("overview", "maybe"), ("overview_px", "x"), ("curves", 7),
-             ("decoder", None), ("backend", "oracle!"), ("index_max_rows", "1e5"), ("timing", "yes")):
+for k, v in (("parallel_v12", "abc"), ("overview", "maybe"), ("overview_px", "x"), ("scan_pct", "lots"), ("arcs", 7),
+             ("curve_tol", "?")):
     QgsSettings().setValue("stgeometry/" + k, v)
 B._parallel = None
-B._timing = None
 try:
-    vals = (B.parallel_degree(), B.overview_enabled(), B.overview_pixels(), B.curves_mode(), B.decoder_pref(),
-            B.backend_pref(), B.index_max_rows(), B.timing_enabled(), B.curve_tolerance())
-    ok = vals[0] == B.FAST["parallel"] and vals[3] == "off" and vals[4] == "auto" and vals[5] == "auto" and vals[6] == 100000
+    vals = (B.parallel_degree(), B.overview_enabled(), B.overview_pixels(), B.scan_percent(), B.arcs_drawn(),
+            B.curve_tolerance())
+    ok = vals[0] == B.FAST["parallel"] and vals[3] == 10 and vals[2] == 1.0
 except Exception as e:
     ok, vals = False, e
 check("corrupt saved settings: safe fallbacks, no exception", ok, str(vals))
 dlg2 = DL.AddLayerDialog(Iface())
 dlg2.apply_fastest()
 check("corrupt saved settings: 'Fastest settings' repairs them",
-      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.index_max_rows() == 0)
+      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.scan_percent() == 10)
+QgsSettings().setValue("stgeometry/arcs", "1")
 
 
 # --- any machine: without python-oracledb (Qt OCI driver) parallel sessions are skipped safely

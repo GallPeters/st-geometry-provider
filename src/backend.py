@@ -35,8 +35,6 @@ try:
 except Exception:  # PyQt6 without QVariant
     _QVariant = None
 
-SETTINGS_BACKEND = "stgeometry/backend"   # auto | oracledb | qsql
-SETTINGS_PARALLEL = "stgeometry/parallel"  # sessions per big geometry read (1 = off)
 ARRAYSIZE = 2000
 SDU = 65536            # requested network packet size (negotiated down by the server if needed)
 POOL_MAX = 64          # room for several layers drawing with parallel sessions
@@ -49,58 +47,76 @@ _thick_tried = False
 
 
 # ----------------------------------------------------------------- settings
+# The user controls only the GENERAL settings (saved, applied to every ST Geometry layer at its next
+# redraw): parallel sessions, plain-scan threshold (% of the table), fast overview + pixel size, drawing
+# arcs and their segmentation tolerance. Everything else has a fixed default: driver auto (python-oracledb,
+# fallback Qt OCI), local decoder where verified, no timing log. The set_* functions of fixed defaults
+# change them for this QGIS session only (tests, benchmark) and are never saved.
+
+_fixed = {"backend": "auto", "decoder": "auto", "timing": False, "index_max_rows": 0, "curves": "off"}
+
+
 def backend_pref():
-    try:
-        v = QgsSettings().value(SETTINGS_BACKEND, "auto")
-    except Exception:
-        v = "auto"
-    v = str(v or "auto").lower()
-    return v if v in ("auto", "oracledb", "qsql") else "auto"
+    return _fixed["backend"]
 
 
 def set_backend_pref(value):
-    QgsSettings().setValue(SETTINGS_BACKEND, value)
+    _fixed["backend"] = value if value in ("auto", "oracledb", "qsql") else "auto"
     with _lock:
         _backends.clear()
 
 
-# fastest configuration (also the defaults) - see reset_fast_defaults()
-FAST = {"backend": "auto", "parallel": 4, "index_max_rows": 0, "decoder": "auto",
-        "overview": True, "overview_px": 1.0, "curves": "off", "timing": False}
+# fastest configuration of the general settings (also their defaults) - see reset_fast_defaults()
+FAST = {"parallel": 4, "scan_pct": 10, "overview": True, "overview_px": 1.0}
 
-SETTINGS_TIMING = "stgeometry/timing"
-_timing = None
-
-
-AUTO_SCAN_SHARE = 0.10          # auto: plain scan when the view holds > 10 % of the table ...
+AUTO_SCAN_SHARE = 0.10          # default: plain scan when the view holds > 10 % of the table ...
 AUTO_SCAN_MIN = 50000           # ... and at least this many rows
 
 
-def index_max_rows():
-    """Above this estimated number of rows in view, use a plain scan instead of the ST grid index.
-    0 = automatic (see scan_threshold)."""
+def _qs(key, default):
     try:
-        v = int(float(QgsSettings().value("stgeometry/index_max_rows", 0)))
+        return QgsSettings().value(key, default)
     except Exception:
-        v = 0
-    return 0 if v <= 0 else max(1000, v)
+        return default
 
 
-def scan_threshold(setting, table_rows):
+def scan_percent():
+    """General setting: a plain table scan is used instead of the ST index when the view holds more than
+    this % of the table (measured break-even ~10 %)."""
+    try:
+        v = float(_qs("stgeometry/scan_pct", FAST["scan_pct"]))
+    except Exception:
+        v = FAST["scan_pct"]
+    return max(1.0, min(100.0, v))
+
+
+def set_scan_percent(v):
+    QgsSettings().setValue("stgeometry/scan_pct", max(1.0, min(100.0, float(v))))
+
+
+def index_max_rows():
+    """Fixed row threshold (tests only, never saved); 0 = use scan_percent()."""
+    return _fixed["index_max_rows"]
+
+
+def set_index_max_rows(n):
+    n = int(n)
+    _fixed["index_max_rows"] = 0 if n <= 0 else max(1000, n)
+
+
+def scan_threshold(setting, table_rows, pct=None):
     """Rows in view above which the plain scan is cheaper than the ST index.
     Measured: ST index ~70 us per returned row, full envelope scan ~7 us per TABLE row,
     so the break-even is ~10 % of the table; never below AUTO_SCAN_MIN."""
     if setting and setting > 0:
         return setting
-    return max(AUTO_SCAN_MIN, int(AUTO_SCAN_SHARE * (table_rows or 0)))
+    share = AUTO_SCAN_SHARE if pct is None else pct / 100.0
+    return max(AUTO_SCAN_MIN, int(share * (table_rows or 0)))
 
 
 def overview_enabled():
     """Map rendering only: draw sub-pixel features as one pixel square per style value (no geometry fetch)."""
-    try:
-        return str(QgsSettings().value("stgeometry/overview", "1")) in ("1", "true", "True")
-    except Exception:
-        return True
+    return str(_qs("stgeometry/overview", "1")) in ("1", "true", "True")
 
 
 def set_overview(on):
@@ -110,7 +126,7 @@ def set_overview(on):
 def overview_pixels():
     """Features whose envelope is smaller than this many screen pixels are drawn as merged pixel cells."""
     try:
-        return max(0.1, min(50.0, float(QgsSettings().value("stgeometry/overview_px", 1.0))))
+        return max(0.1, min(50.0, float(_qs("stgeometry/overview_px", 1.0))))
     except Exception:
         return 1.0
 
@@ -120,20 +136,29 @@ def set_overview_pixels(v):
 
 
 def curves_mode():
-    """off = ArcGIS densified shape | curves = true curves, QGIS segments them | segmentize = plugin segments them."""
-    v = str(QgsSettings().value("stgeometry/curves", "off"))
-    return v if v in ("off", "curves", "segmentize") else "off"
+    """Arcs mode of layers whose source does not say (starcs): off. The arcs mode is chosen per layer
+    when it is added (starcs='curves' | 'segmentize'); this default is for tests / old layers only."""
+    return _fixed["curves"]
 
 
 def set_curves_mode(v):
-    QgsSettings().setValue("stgeometry/curves", v)
+    _fixed["curves"] = v if v in ("off", "curves", "segmentize") else "off"
+
+
+def arcs_drawn():
+    """General setting: draw the true curves of layers added with arcs (off = ArcGIS densified shape)."""
+    return str(_qs("stgeometry/arcs", "1")) in ("1", "true", "True")
+
+
+def set_arcs_drawn(on):
+    QgsSettings().setValue("stgeometry/arcs", "1" if on else "0")
 
 
 def curve_tolerance():
     """(type 'angle'|'distance', value): max angle in degrees, or max distance from the arc in metres."""
-    t = str(QgsSettings().value("stgeometry/curve_tol_type", "angle"))
+    t = str(_qs("stgeometry/curve_tol_type", "angle"))
     try:
-        v = float(QgsSettings().value("stgeometry/curve_tol", 1.0 if t == "angle" else 0.05))
+        v = float(_qs("stgeometry/curve_tol", 1.0 if t == "angle" else 0.05))
     except Exception:
         v = 1.0 if t == "angle" else 0.05
     return (t if t in ("angle", "distance") else "angle"), max(v, 1e-6)
@@ -144,34 +169,31 @@ def set_curve_tolerance(t, v):
     QgsSettings().setValue("stgeometry/curve_tol", float(v))
 
 
+_OLD_KEYS = ("backend", "decoder", "timing", "index_max_rows", "curves", "parallel")
+
+
 def reset_fast_defaults():
-    """Apply the fastest load/render configuration to all plugin settings."""
-    set_backend_pref(FAST["backend"])
+    """Fastest general settings (arcs and their tolerance are left as chosen); also removes settings
+    of older versions that are no longer user choices."""
     set_parallel_degree(FAST["parallel"])
-    set_index_max_rows(FAST["index_max_rows"])
-    set_decoder_pref(FAST["decoder"])
+    set_scan_percent(FAST["scan_pct"])
     set_overview(FAST["overview"])
     set_overview_pixels(FAST["overview_px"])
-    set_curves_mode(FAST["curves"])
-    set_timing(FAST["timing"])
+    try:
+        qs = QgsSettings()
+        for k in _OLD_KEYS:
+            qs.remove("stgeometry/" + k)
+    except Exception:
+        pass
 
 
 def decoder_pref():
-    """auto = local decoder where verified, server = always sde.st_asbinary."""
-    try:
-        v = str(QgsSettings().value("stgeometry/decoder", "auto"))
-    except Exception:
-        v = "auto"
-    return v if v in ("auto", "server") else "auto"
+    """auto = local decoder where verified (fixed), server = always sde.st_asbinary (tests only)."""
+    return _fixed["decoder"]
 
 
 def set_decoder_pref(v):
-    QgsSettings().setValue("stgeometry/decoder", v)
-
-
-def set_index_max_rows(n):
-    n = int(n)
-    QgsSettings().setValue("stgeometry/index_max_rows", 0 if n <= 0 else max(1000, n))
+    _fixed["decoder"] = v if v in ("auto", "server") else "auto"
 
 
 # ----------------------------------------------------------------- config file
@@ -223,26 +245,19 @@ def config_connection_names():
 
 
 def timing_enabled():
-    global _timing
-    if _timing is None:
-        try:
-            _timing = str(QgsSettings().value(SETTINGS_TIMING, "0")) in ("1", "true", "True")
-        except Exception:
-            _timing = False
-    return _timing
+    """Timing log: off (fixed); the benchmark / tests switch it on for this session only."""
+    return _fixed["timing"]
 
 
 def set_timing(on):
-    global _timing
-    _timing = bool(on)
-    QgsSettings().setValue(SETTINGS_TIMING, "1" if _timing else "0")
+    _fixed["timing"] = bool(on)
 
 
 def parallel_degree():
     global _parallel
     if _parallel is None:
         try:
-            _parallel = int(QgsSettings().value("stgeometry/parallel_v12", FAST["parallel"]))
+            _parallel = int(float(QgsSettings().value("stgeometry/parallel_v12", FAST["parallel"])))
         except Exception:
             _parallel = FAST["parallel"]
         _parallel = max(1, min(16, _parallel))

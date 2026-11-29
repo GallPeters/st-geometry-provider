@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7
+
+- **New dialog with three tabs** (connection on top):
+  - **Layers** - list and add tables; the options fixed per layer are shown, not hidden: *Force 2D*, *Load polygons as* (polygon tables), *Arcs (true curves)* (now chosen per layer, `starcs=`). *Run tests*, and *More* → Diagnostics / Benchmark.
+  - **General settings** - applied at once to every ST Geometry layer in the project (redrawn): parallel sessions, plain scan above **% of the table** (was a row count), fast overview + pixel size, **draw arcs** on/off for all layers, arc segmentation tolerance. *Fastest settings*, *Tune on current map view*.
+  - **Scheme** - every feature class, table and domain of the geodatabase, read from the XML in `SDE.GDB_ITEMS`: fields (rows) × subtypes (columns) with the domain in each cell; click a domain for its codes and descriptions (or min/max). Read again each time a project is opened.
+- **No longer user choices** (fixed defaults; values saved by older versions are ignored, *Fastest settings* removes them): driver Auto (python-oracledb, fallback Qt OCI), local decoder, timing log off, geometry type auto, domain/subtype descriptions on, exact extent on, no `_DESC` fields.
+- **Versioned view always used when it exists** - the layer name ends with **EVW**; tables without one are read directly.
+- Layer name gets *(lines)* / *(points)* only when the polygons are really loaded that way.
+
 ## 1.6
 
 - **Live schema and extent:** people keep editing the geodatabase, so

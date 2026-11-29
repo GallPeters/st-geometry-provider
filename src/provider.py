@@ -30,7 +30,7 @@ from qgis.core import (QgsPointXY, QgsVertexId, QgsVectorDataProvider, QgsDataPr
 from qgis.PyQt.QtCore import QDateTime, QDate, QTime, QByteArray
 
 from . import compat as C
-from .backend import get_backend, parallel_degree, ParallelRows, timing_enabled, index_max_rows, scan_threshold
+from .backend import get_backend, parallel_degree, ParallelRows, timing_enabled, index_max_rows, scan_threshold, scan_percent
 from time import perf_counter
 from itertools import islice
 
@@ -39,7 +39,7 @@ _CELL_P = struct.Struct("<BIIBIII10d").pack      # MultiPolygon( Polygon( 5-poin
 _CELL_PZ = struct.Struct("<BIIBIII15d").pack     # MultiPolygonZ
 from .expr_compiler import compile_filter
 from . import st_decoder
-from .backend import decoder_pref, overview_enabled, overview_pixels, curves_mode, curve_tolerance
+from .backend import decoder_pref, overview_enabled, overview_pixels, curves_mode, curve_tolerance, arcs_drawn
 from . import st_curves
 from . import domains as DOM
 from qgis.core import QgsAbstractGeometry
@@ -254,11 +254,13 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.ext_exact = p._ext_exact
         self.num_rows = p._num_rows
         self.index_max_rows = index_max_rows()
+        self.scan_pct = scan_percent()
         self.dec = p._dec if decoder_pref() != "server" else None
         self.overview = overview_enabled()
         self.overview_px = overview_pixels()
-        self.cad_sql = ("t." + qi(p._cad)) if (p._cad and curves_mode() != "off") else None
-        self.curve_mode = curves_mode()
+        arcs = arcs_drawn() and p._curve_mode != "off"          # general setting: draw arcs (live)
+        self.cad_sql = ("t." + qi(p._cad)) if (p._cad and arcs) else None
+        self.curve_mode = p._curve_mode if arcs else "off"
         self.curve_hint = p._curve_hint
         self.keep_z = QgsWkbTypes.hasZ(p._wkb) and not p._force2d
         self.geom_as = p._geom_as
@@ -479,7 +481,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                 frac = 0.0 if inter.isNull() else (inter.width() * inter.height()) / (ext.width() * ext.height())
                 if s.num_rows:
                     est = frac * s.num_rows
-                    thr = scan_threshold(s.index_max_rows, s.num_rows)
+                    thr = scan_threshold(s.index_max_rows, s.num_rows, s.scan_pct)
                     use_index = est <= thr
                     self._plan_info += " view=%.3f est=%d scan_above=%d" % (frac, int(est), thr)
                 else:  # no row count: decide by area share of the data extent
@@ -943,6 +945,7 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._curve_ok = False
         self._curve_hint = None
         self._curve_cache = None
+        self._curve_mode = "off"
         self._geom_as = ""
         self._changed_sql = None
         self._base_rel = ""
@@ -1092,7 +1095,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                     self._relation = "%s.%s" % (qi(owner), qi(table + "_EVW"))
                     self._setup_evw_hybrid(conn, owner, table, base, key)
                 else:
-                    C.log("%s: no versioned view %s_EVW, using base table" % (self._label, table), "warning")
+                    C.log("%s: no versioned view %s_EVW, reading the table" % (self._label, table), "info")
 
             # ---- CRS
             crs = QgsCoordinateReferenceSystem()
@@ -1139,9 +1142,13 @@ class StGeometryProvider(QgsVectorDataProvider):
 
             # ---- true curves (arcs) kept by ArcGIS in SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA
             cadcols = [c[0] for c in cols if c[0].upper() in st_curves.CURVE_COLUMNS and (c[1] or "").upper() == "BLOB"]
-            if cadcols and curves_mode() != "off":
+            # arcs mode chosen per layer when it was added (starcs); layers without it: off
+            self._curve_mode = u.param("starcs") if u.hasParam("starcs") else curves_mode()
+            if self._curve_mode not in ("curves", "segmentize"):
+                self._curve_mode = "off"
+            if cadcols and self._curve_mode != "off":
                 self._setup_curves(conn, base, geom, cadcols[0], u)
-            if not (self._curve_ok and curves_mode() == "curves"):
+            if not (self._curve_ok and self._curve_mode == "curves"):
                 self._wkb = QgsWkbTypes.linearType(self._wkb)
 
             # ---- load polygons as lines (boundaries) or points (centroid inside)
@@ -1266,7 +1273,7 @@ class StGeometryProvider(QgsVectorDataProvider):
             self._curve_cache = ("ok;%s" % (hint if hint is not None else -1)) if ok else ("none" if ok is None else "fail")
         if self._curve_ok:
             self._cad = cadcol
-            if curves_mode() == "curves":
+            if self._curve_mode == "curves":
                 self._wkb = QgsWkbTypes.curveType(self._wkb)
         C.log("%s: true curves (%s) %s" % (self._label, cadcol, info))
 
