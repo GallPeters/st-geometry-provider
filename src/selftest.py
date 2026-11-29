@@ -228,6 +228,13 @@ def run(conn_uri, owner, table, geom, progress=None):
                     "GRANT SELECT ON SDE.GDB_ITEMS TO <your user>" % explain(e))
             else:
                 add(PROBLEM, "Domains", "reading domains failed: %s" % explain(e))
+        # one short line of codes, no private data - can be typed from a closed network (legend: xmldiag.py)
+        try:
+            from . import xmldiag
+            add(INFO, "Domains code", xmldiag.code_line(conn, be.kind, owner, table,
+                                                        [(c.name, c.kind) for c in _cols_of(lyr)], P.PLUGIN_VERSION))
+        except Exception as e:
+            add(INFO, "Domains code", "not available: %s" % explain(e))
         # ---- 11. render
         errs = []
         orig = C.log
