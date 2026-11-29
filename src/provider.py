@@ -55,6 +55,8 @@ DOMAIN_INFO = {}   # "OWNER.TABLE" -> [DescField] (value maps for the dialog)
 DEC_INFO = {}      # "OWNER.TABLE" -> local decoder status text (for Run tests)
 EVW_INFO = {}      # "OWNER.TABLE" -> how the versioned view is read (for Run tests)
 BAD_SHAPES = {}    # "OWNER.TABLE" -> features not drawn because Esri's shape and envelope disagree
+_EXT_RECENT = {}   # (backend, layer, relations) -> (time, extent) of the last background refresh
+_EXT_TASKS = set()  # background extent refreshes in progress (kept alive until finished)
 STALE = [False]    # True when another (older) copy of the provider is the one QGIS is using
 
 
@@ -947,10 +949,16 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._evw_srid = None
         self._evw_transform = False
         self._desc = []
+        self._ext_refresh = None
         try:
             t0 = time.time()
             self._load(uri)
             self._valid = True
+            if self._ext_refresh:
+                try:
+                    self._start_extent_refresh()
+                except Exception as e:
+                    C.log("%s: data extent not refreshed: %s" % (self._label, e), "info")
             C.log("Layer %s ready in %.2fs (%s, key=%s, %s, %d fields, backend=%s)" % (
                 self._label, time.time() - t0, QgsWkbTypes.displayString(self._wkb), self._key,
                 self._crs.authid() or "custom CRS", self._fields.count(), self._backend.kind))
@@ -1162,7 +1170,8 @@ class StGeometryProvider(QgsVectorDataProvider):
                 if self._dec is not None:
                     DECODERS[self._label] = self._dec
 
-            # ---- extent: exact data extent stored in the source (stext) > computed now (stcalcext=1) > SDE.LAYERS
+            # ---- extent: exact data extent stored in the source (stext; used at once and recomputed in the
+            # background, the data is live) > computed now (stcalcext=1, first add) > SDE.LAYERS
             self._ext_exact = False
             stext = u.param("stext") if u.hasParam("stext") else ""
             if stext:
@@ -1170,6 +1179,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                     v = [float(x) for x in stext.split(",")]
                     self._extent = QgsRectangle(v[0], v[1], v[2], v[3])
                     self._ext_exact = True
+                    self._ext_refresh = (geom, base)
                 except Exception:
                     stext = ""
             if not stext:
@@ -1458,16 +1468,93 @@ class StGeometryProvider(QgsVectorDataProvider):
             wkb = QgsWkbTypes.addM(wkb)
         return wkb
 
-    def _envelope_extent(self, conn, geom, base):
+    def _envelope_extent(self, conn, geom, base, quiet=False):
+        """Exact data extent (MIN/MAX of the envelope columns). Versioned view read as hybrid: the
+        unedited rows of the base table plus the edited rows of the view (new features count too)."""
         try:
             g = "t." + qi(geom)
-            r = conn.fetchone("SELECT MIN(%s.minx), MIN(%s.miny), MAX(%s.maxx), MAX(%s.maxy) FROM %s t"
-                              % (g, g, g, g, base))
-            if r and all(v is not None for v in r):
-                return QgsRectangle(float(r[0]), float(r[1]), float(r[2]), float(r[3]))
+            sel = "SELECT MIN(%s.minx), MIN(%s.miny), MAX(%s.maxx), MAX(%s.maxy) FROM %%s t" % (g, g, g, g)
+            if self._changed_sql:
+                unedited, edited = self._changed_sql
+                parts = [conn.fetchone(sel % self._base_rel + " WHERE " + unedited),
+                         conn.fetchone(sel % self._relation + " WHERE " + edited)]
+            else:
+                parts = [conn.fetchone(sel % base)]
+            ext = QgsRectangle()
+            for r in parts:
+                if r and all(v is not None for v in r):
+                    rr = QgsRectangle(float(r[0]), float(r[1]), float(r[2]), float(r[3]))
+                    if ext.isNull():
+                        ext = rr
+                    else:
+                        ext.combineExtentWith(rr)
+            return ext
         except Exception as e:
+            if quiet:
+                raise
             C.log("%s: extent computation failed: %s" % (self._label, e), "warning")
         return QgsRectangle()
+
+    def _start_extent_refresh(self):
+        """Recompute the stored exact extent in the background (people keep editing the data). The layer
+        opens at once with the stored extent; the new one replaces it when ready."""
+        geom, base = self._ext_refresh
+        self._ext_refresh = None
+        backend, label = self._backend, self._label
+        key = (id(backend), label, base, self._relation)
+        recent = _EXT_RECENT.get(key)
+        if recent is not None and time.time() - recent[0] < 120:      # the same layer opened again just now
+            self._extent = QgsRectangle(recent[1])
+            return
+
+        def work(task=None):
+            t0 = time.time()
+            conn = backend.acquire()
+            try:
+                return self._envelope_extent(conn, geom, base, quiet=True), time.time() - t0
+            finally:
+                conn.close()
+
+        def done(ext, secs):
+            try:
+                from qgis.PyQt import sip
+                if sip.isdeleted(self):
+                    return
+            except Exception:
+                pass
+            if ext is None or ext.isNull():
+                return
+            _EXT_RECENT[key] = (time.time(), QgsRectangle(ext))
+            old = QgsRectangle(self._extent)
+            if old == ext:
+                C.log("%s: data extent checked in the background (%.1fs): unchanged" % (label, secs))
+                return
+            self._extent = QgsRectangle(ext)
+            C.log("%s: data extent updated in the background (%.1fs)" % (label, secs))
+            try:
+                self.fullExtentCalculated.emit()
+            except Exception:
+                pass
+
+        if not getattr(backend, "threaded", False):          # Qt SQL: bound to this thread
+            try:
+                done(*work())
+            except Exception as e:
+                C.log("%s: data extent not refreshed: %s" % (label, e), "info")
+            return
+        from qgis.core import QgsApplication, QgsTask
+
+        def finished(exc, result=None):
+            _EXT_TASKS.discard(task)
+            if exc is not None or result is None:
+                C.log("%s: data extent not refreshed: %s" % (label, exc), "info")
+                return
+            done(*result)
+
+        task = QgsTask.fromFunction("ST Geometry: data extent of %s" % label, work, on_finished=finished,
+                                    flags=QgsTask.Flag.Silent if hasattr(QgsTask, "Flag") else QgsTask.Silent)
+        _EXT_TASKS.add(task)
+        QgsApplication.taskManager().addTask(task)
 
     def _detect_extent(self, conn, owner, table, geom, base):
         try:

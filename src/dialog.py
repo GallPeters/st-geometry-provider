@@ -129,7 +129,7 @@ class AddLayerDialog(QDialog):
         self.chk_timing = QCheckBox("Timing log (one line per map read in Log Messages > ST_Geometry)")
         self.chk_timing.setChecked(B.timing_enabled())
         grid.addWidget(self.chk_timing, 2, 2, 1, 2)
-        self.chk_ext = QCheckBox("Compute exact data extent when adding (one-time scan; enables the fast plan for zoomed-out views)")
+        self.chk_ext = QCheckBox("Exact data extent (computed when adding, then refreshed in the background each time the layer opens)")
         self.chk_ext.setChecked(True)
         grid.addWidget(self.chk_ext, 3, 0, 1, 4)
         self.chk_dom = QCheckBox("Domain / subtype descriptions instead of codes")

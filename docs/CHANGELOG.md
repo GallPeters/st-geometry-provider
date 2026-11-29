@@ -2,6 +2,9 @@
 
 ## 1.6
 
+- **Live schema and extent:** people keep editing the geodatabase, so
+  - domains and subtypes are read from SDE again whenever a project is opened (also without restarting QGIS); the descriptions in the table and the query builder are the current ones;
+  - the exact data extent stored in a layer is recomputed **in the background** each time the layer opens - the project opens as fast as before, and the extent is updated when the scan finishes. For a versioned view it includes the edited features.
 - **New *Run tests* button** (Advanced settings). It checks the selected table end to end on your database and explains every problem in one sentence:
   - plugin version active (an older copy still loaded → "restart QGIS");
   - python-oracledb and numpy available;

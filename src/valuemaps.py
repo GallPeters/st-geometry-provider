@@ -55,18 +55,31 @@ def _on_layers_added(layers):
         apply_value_maps(lyr)
 
 
+def _on_project_cleared():
+    """A project is closed / another one opened: read domains and subtypes from SDE again (they may have
+    been edited), so the descriptions are always the current ones."""
+    try:
+        from . import domains as DOM
+        DOM._CACHE.clear()
+    except Exception:
+        pass
+
+
 def connect_project():
     global _connected
     if not _connected:
         QgsProject.instance().layersAdded.connect(_on_layers_added)
+        QgsProject.instance().cleared.connect(_on_project_cleared)
         _connected = True
 
 
 def disconnect_project():
     global _connected
     if _connected:
-        try:
-            QgsProject.instance().layersAdded.disconnect(_on_layers_added)
-        except Exception:
-            pass
+        for sig, slot in ((QgsProject.instance().layersAdded, _on_layers_added),
+                          (QgsProject.instance().cleared, _on_project_cleared)):
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
         _connected = False

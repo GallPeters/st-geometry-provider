@@ -304,7 +304,7 @@ It then picks one of three plans:
 | Estimated rows > threshold (Auto: 10 % of the table, at least 50,000) | plain scan with envelope conditions (`minx <= :x2 AND maxx >= :x1 …`) |
 | Otherwise | ST grid index (`sde.st_envintersects`) |
 
-For this to work the plugin needs the **exact data extent**. `SDE.LAYERS` can hold a much larger extent than the data (yours did). When a layer is added, the dialog option *"Compute exact data extent"* runs a one-time scan (`MIN/MAX` of the envelope columns) and stores the result in the layer source (`stext=`). From then on, *Zoom to layer* is exact too.
+For this to work the plugin needs the **exact data extent**. `SDE.LAYERS` can hold a much larger extent than the data (yours did). When a layer is added, the dialog option *"Compute exact data extent"* runs a scan (`MIN/MAX` of the envelope columns; for a versioned view: the unedited base rows plus the edited rows) and stores the result in the layer source (`stext=`). From then on, *Zoom to layer* is exact too. Because the data is live, each time the layer opens (e.g. a saved project) it starts at once with the stored extent and recomputes it in the background (a silent QGIS task, one per table within two minutes); the new extent replaces the old one when it is ready.
 
 When a layer is added, its detected key, geometry type, CRS and extent are now written into the layer source. Saved projects reopen with **no detection queries**.
 

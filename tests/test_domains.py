@@ -381,5 +381,44 @@ except ValueError as e:
     msg = str(e)
 check("cut-off XML -> error with line/column, the text around it and 'cut off'",
       "line 1, column" in msg and "near ..." in msg and "cut off" in msg, msg[:160])
+
+# ---- live data: a saved project opened again shows the CURRENT domains/subtypes and data extent
+import tempfile
+from qgis.core import QgsProject, QgsApplication
+from src import valuemaps as VM
+VM.connect_project()
+prj = QgsProject.instance()
+prj.clear()
+pl = QgsVectorLayer(uri.replace(" stdesc='1'", ""), "live", "stgeometry")
+pl = QgsVectorLayer(pl.dataProvider().dataSourceUri(), "live", "stgeometry")   # as the Add dialog stores it
+prj.addMapLayer(pl)
+true_ext = pl.extent()
+check("exact extent stored in the layer source", "stext=" in pl.source(), pl.source()[-80:])
+path = os.path.join(tempfile.mkdtemp(), "live.qgz")
+stale = QgsDataSourceUri(pl.source())
+stale.removeParam("stext")
+stale.setParam("stext", "%r,%r,%r,%r" % (true_ext.xMinimum(), true_ext.yMinimum(),
+                                         true_ext.xMinimum() + 0.001, true_ext.yMinimum() + 0.001))
+pl.setDataSource(stale.uri(False), pl.name(), "stgeometry")   # as if the data grew after the project was saved
+prj.write(path)
+prj.clear()
+_old_fc = FC_XML
+FC_XML = FC_XML.replace("<SubtypeName>Commercial<", "<SubtypeName>Retail<")      # edited in ArcGIS meanwhile
+DOMMOD._XML_CACHE.clear()
+SQL_LOG.clear()
+prj.read(path)
+rl = prj.mapLayersByName("live")[0]
+m = rl.editorWidgetSetup(rl.fields().indexOf("SUBTYPE")).config().get("map", [])
+check("project opened again: subtype renamed in SDE -> new description shown", {"Retail": 2} in m
+      and {"Commercial": 2} not in m, str(m)[:120])
+import time as _t
+t0 = _t.time()
+while _t.time() - t0 < 10 and rl.extent() != true_ext:
+    QgsApplication.processEvents()
+    _t.sleep(0.02)
+check("project opened again: stale stored extent refreshed in the background", rl.extent() == true_ext,
+      "%s vs %s" % (rl.extent().toString(4), true_ext.toString(4)))
+FC_XML = _old_fc
+prj.clear()
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

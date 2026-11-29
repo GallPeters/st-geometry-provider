@@ -58,6 +58,11 @@ lyr = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' ste
 QgsApplication.processEvents()
 check("EVW layer valid, hybrid read enabled", lyr.isValid() and any("hybrid" in l for l in LOG))
 by_id = {r["oid"]: r for r in EVW}
+_e = lyr.extent()
+_want = (min(r["minx"] for r in EVW), min(r["miny"] for r in EVW), max(r["maxx"] for r in EVW), max(r["maxy"] for r in EVW))
+check("exact extent of the version (unedited base rows + edited rows)",
+      max(abs(a - b) for a, b in zip((_e.xMinimum(), _e.yMinimum(), _e.xMaximum(), _e.yMaximum()), _want)) < 1e-9,
+      "%s vs %s" % (_e.toString(6), _want))
 for par in (1, 4):
     B.set_parallel_degree(par)
     SQL_LOG.clear()
