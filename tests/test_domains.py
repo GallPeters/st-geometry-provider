@@ -75,6 +75,9 @@ def query(self, sql, params=None, arraysize=1000):
         if GDB_ITEMS_MISSING:
             raise RuntimeError("ORA-00942: table or view does not exist")
         return FakeRows(["C"], [(1,)])
+    if "SDE.GDB_ITEMS" in u and "I.NAME = :N" in u:                     # re-read of one item another way
+        SQL_LOG.append(sql)
+        return FakeRows(["D"], [(FC_XML.encode("utf-8") if "AS BLOB" in u else FC_XML[:900],)])
     if "SDE.GDB_ITEMS" in u and "ROWNUM <= 50" in u:                    # broad search (anything mentioning BLDG)
         SQL_LOG.append(sql)
         rows = []
@@ -96,6 +99,8 @@ def query(self, sql, params=None, arraysize=1000):
                   "bare": ("name", "BLDG")}.get(FC_FOUND_BY)
         hit = stored is not None and stored == (how, v)
         rows = [("DB1.GIS.BLDG" if how == "like" else v, FC_XML)] if hit else []
+        if FC_FOUND_BY == "truncated" and how == "physical" and v == "GIS.BLDG":
+            rows = [("GIS.BLDG", FC_XML[:900])]               # cut off by the driver / character set
         return FakeRows(["N", "D"], rows)
     if "SDE.GDB_ITEMS" in u and "UPPER(I.NAME) IN" in u:
         SQL_LOG.append(sql)
@@ -216,5 +221,22 @@ check("alternative XML layout (Field / nested Domain / inline codes) parsed",
 check("alternative layout: per-subtype descriptions",
       (lu.fn(1, 1), lu.fn(1, 2), lu.fn(0, 1.0), lu.fn(None, 1)) == ("Res-1", "Gen-1", "Res-0", None),
       str((lu.fn(1, 1), lu.fn(1, 2), lu.fn(0, 1.0))))
+# XML that the strict parser refuses: repaired, and the same result as the clean XML
+ref = DOMMOD.parse_feature_class(FC_XML)
+no_ns = FC_XML.replace(NS, "")                                   # prefixes used but never declared
+root, note = DOMMOD.parse_xml(no_ns)
+check("undeclared namespace prefixes -> repaired, same domains/subtypes",
+      "prefixes ignored" in note and DOMMOD.parse_feature_class(no_ns) == ref, note)
+dirty = FC_XML.replace("<HasOID>true", "<HasOID>t\x01rue & co") + "\x00\x00\x00"
+root, note = DOMMOD.parse_xml(dirty)
+check("control characters, unescaped & and NUL padding -> repaired, same result",
+      note.startswith("repaired") and DOMMOD.parse_feature_class(dirty) == ref, note)
+try:
+    DOMMOD.parse_xml(FC_XML[:900])
+    msg = ""
+except ValueError as e:
+    msg = str(e)
+check("cut-off XML -> error with line/column, the text around it and 'cut off'",
+      "line 1, column" in msg and "near ..." in msg and "cut off" in msg, msg[:160])
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

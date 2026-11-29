@@ -33,8 +33,13 @@
   - **Feature class found in more geodatabase layouts** (all matching is case-insensitive): after `OWNER.TABLE` in `PHYSICALNAME`/`NAME` and `<database>.OWNER.TABLE`, the bare `TABLE` is tried, then a **broad search** of every item whose `NAME`, `PHYSICALNAME` or `PATH` contains the table name. An item is accepted when it is a feature class/table definition whose last name part is exactly the table name, and the choice is unambiguous (the owner decides between several; otherwise nothing is guessed).
   - Each lookup runs on its own: one that fails (e.g. no `PHYSICALNAME` column in an older geodatabase) no longer stops the others.
   - **Domain details in *Run tests* and the log:** items visible in `SDE.GDB_ITEMS`, every search with its row count, every candidate (`NAME`, `PHYSICALNAME`, `PATH`, item type, XML root element) and why it was rejected; once found, what the XML parser sees (element counts), the parsed fields/subtypes, and any domain or field that was not found.
-  - XML with a declaration naming another encoding (e.g. `UTF-16`) is parsed.
-  - Tests: 4 new checks in `test_evw.py`, 2 in `test_domains.py`, 5 in `test_selftest.py`.
+  - **XML the strict parser refuses is repaired or re-read:**
+    - a declaration naming another encoding (e.g. `UTF-16`) is ignored;
+    - control characters, unescaped `&` and anything after the root element (e.g. NUL padding) are removed;
+    - if still unreadable, attributes and namespace prefixes are ignored (undeclared prefixes are common in Esri XML; only element names and text are needed); then lxml's recovering parser, if installed;
+    - text that was cut off while being read is **never** "recovered" (that would silently drop fields and subtypes): the item is read again as UTF-8 `BLOB`, as `DOCUMENT`/`CONTENT` `CLOB`, with `getClobVal()` and directly, until one reading parses (feature class and domain items);
+    - the details show the parser error with line, column and the text around it, each repair applied and each re-read attempt.
+  - Tests: 4 new checks in `test_evw.py`, 5 in `test_domains.py`, 6 in `test_selftest.py`.
 
 ## 1.5
 

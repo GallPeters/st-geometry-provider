@@ -90,6 +90,14 @@ check("feature class named only in PATH is found; look-alikes rejected with a re
       and any("GIS.BLDG_OLD" in m and "not exactly BLDG" in m for m in details)
       and any("BLDG_KIND" in m and "not a feature class" in m for m in details)
       and any("parser sees: root <DEFeatureClassInfo>" in m for m in details), "\n".join(details)[:400])
+globals()["FC_FOUND_BY"] = "truncated"            # first read is cut off; read again as UTF-8 BLOB
+out, by = run()
+details = [m for st, c, m in out if c == "Domains (details)"]
+check("unparsable XML -> re-read another way, found, every attempt reported",
+      by["Domains"][0] == "OK" and "(re-read)" in by["Domains"][1]
+      and any("XML not parsable" in m and "cut off" in m for m in details)
+      and any("re-read with XMLSERIALIZE(DOCUMENT i.definition AS BLOB" in m and "OK" in m for m in details),
+      "\n".join(details)[:500])
 globals()["FC_FOUND_BY"] = "physical"
 from src import domains as DOMMOD
 check("XML with a UTF-16 declaration in a str is parsed",

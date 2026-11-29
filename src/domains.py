@@ -37,26 +37,120 @@ def _iter(el, name):
 _DECL = re.compile(r"^\s*<\?xml[^>]*\?>", re.I)
 
 
+_BAD_CHARS = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_LOOSE_AMP = re.compile(r"&(?!(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9a-fA-F]+);)")
+_TAG = re.compile(r"<(/?)([A-Za-z_][\w.\-]*:)?([A-Za-z_][\w.\-]*)(?:\s[^<>]*?)?(/?)>")
+_FIRST_TAG = re.compile(r"<([A-Za-z_][\w.:\-]*)")
+_XML_CACHE = {}          # text -> (root, note) : the same XML is parsed several times per layer
+
+
+def _clean(t):
+    """Remove what makes otherwise good XML unreadable: control characters, unescaped '&',
+    anything after the root element (e.g. NUL padding, a second copy)."""
+    t = _LOOSE_AMP.sub("&amp;", _BAD_CHARS.sub("", t)).strip()
+    m = _FIRST_TAG.search(t)
+    if m:
+        end = t.rfind("</%s>" % m.group(1))
+        if end >= 0:
+            t = t[:end + len(m.group(1)) + 3]
+    return t
+
+
+def _bare_tags(t):
+    """Element names only: no attributes, no namespace prefixes (all the parser needs are names and
+    text) -> undeclared prefixes, duplicate or broken attributes no longer matter."""
+    t = re.sub(r"<!DOCTYPE[^>]*>", "", t)
+    return _TAG.sub(lambda m: "<%s%s%s>" % (m.group(1), m.group(3), m.group(4)), t)
+
+
+def _offset(err, t):
+    line, col = getattr(err, "position", (0, 0)) or (0, 0)
+    return sum(len(x) + 1 for x in t.split("\n")[:max(line - 1, 0)]) + col, line, col
+
+
+def _cut_off(err, t):
+    """The parser ran out of text before the root element closed (cut off while being read)."""
+    off = _offset(err, t)[0]
+    return off >= len(t.rstrip()) - 2 or str(err).startswith(("no element found", "unclosed token"))
+
+
+def _describe(err, t):
+    """Parser error with its position and the text around it."""
+    off, line, col = _offset(err, t)
+    snip = t[max(0, off - 70):off + 70].replace("\n", "\\n").replace("\r", "\\r")
+    msg = "%s (line %d, column %d) near ...%s..." % (str(err).split(":")[0], line, col, snip)
+    if _cut_off(err, t):
+        msg += " - the XML ends early at %d characters: it was probably cut off while being read" % len(t)
+    return msg
+
+
+def parse_xml(text):
+    """(root element, repair note). Strict first; then cleaned; then element names only; then lxml's
+    recovering parser if installed. Raises ValueError with the parser's error and the text around it."""
+    if text is None:
+        raise ValueError("DEFINITION is empty")
+    if hasattr(text, "read"):
+        text = text.read()
+    key = text if isinstance(text, (str, bytes)) else None
+    if key is not None and key in _XML_CACHE:
+        hit = _XML_CACHE[key]
+        if isinstance(hit, Exception):
+            raise hit
+        return hit
+    try:
+        res = _parse_xml(text)
+    except ValueError as e:
+        if key is not None and len(_XML_CACHE) < 2000:
+            _XML_CACHE[key] = e
+        raise
+    if key is not None and len(_XML_CACHE) < 2000:
+        _XML_CACHE[key] = res
+    return res
+
+
+def _parse_xml(text):
+    if isinstance(text, (bytes, bytearray)):
+        b = bytes(text)
+        try:
+            return ET.fromstring(b), ""
+        except ET.ParseError:
+            pass
+        enc = "utf-16" if b[:2] in (b"\xff\xfe", b"\xfe\xff") else None
+        for e in ([enc] if enc else []) + ["utf-8", "cp1255", "latin-1"]:
+            try:
+                text = b.decode(e)
+                break
+            except UnicodeDecodeError:
+                continue
+    # str: the declaration may name an encoding (e.g. UTF-16) the text no longer has -> drop it
+    s = _DECL.sub("", str(text).lstrip("\ufeff"), count=1)
+    last = None
+    for note, fix in (("", lambda x: x),
+                      ("repaired: control characters / unescaped & / text after the end removed", _clean),
+                      ("repaired: attributes and namespace prefixes ignored", lambda x: _bare_tags(_clean(x)))):
+        t = fix(s)
+        try:
+            return ET.fromstring(t.encode("utf-8")), note
+        except ET.ParseError as e:
+            if last is None:
+                last = (e, t)                 # report the error of the original text
+    if _cut_off(*last):
+        # never "recover" a cut-off text: that silently drops fields and subtypes -> fail, read it another way
+        raise ValueError(_describe(*last))
+    try:                                      # lxml (often installed with QGIS) can recover broken XML
+        from lxml import etree as LX
+        r = LX.fromstring(_bare_tags(_clean(s)).encode("utf-8"), LX.XMLParser(recover=True, huge_tree=True))
+        if r is not None:
+            return ET.fromstring(LX.tostring(r)), "repaired by lxml (recover mode)"
+    except Exception:
+        pass
+    raise ValueError(_describe(*last))
+
+
 def _xml(text):
     if text is None:
         return None
-    if hasattr(text, "read"):
-        text = text.read()
-    if isinstance(text, (bytes, bytearray)):
-        try:
-            return ET.fromstring(bytes(text))
-        except ET.ParseError:
-            for enc in ("utf-8", "utf-16"):
-                try:
-                    text = bytes(text).decode(enc)
-                    break
-                except UnicodeDecodeError:
-                    continue
-            else:
-                raise
-    # str: the declaration may name an encoding (e.g. UTF-16) the text no longer has -> drop it
-    text = _DECL.sub("", str(text).lstrip("﻿"), count=1)
-    return ET.fromstring(text.encode("utf-8"))
+    return parse_xml(text)[0]
 
 
 def norm(v, numeric):
@@ -284,7 +378,34 @@ def _root_tag(xml_text):
     try:
         return _ln(_xml(xml_text).tag), None
     except Exception as e:
-        return None, "XML not parsable (%s, %d chars): %s" % (type(xml_text).__name__, len(xml_text), _err(e))
+        return None, "XML not parsable (%s, %d chars): %s" % (type(xml_text).__name__, len(xml_text),
+                                                             str(e)[:400] or type(e).__name__)
+
+
+# other ways to read one item's XML when the first one gives text the parser cannot read
+# (character set conversion, truncation by the driver ...): UTF-8 bytes first
+_XML_REREAD = ("XMLSERIALIZE(DOCUMENT i.definition AS BLOB ENCODING 'UTF-8')",
+               "XMLSERIALIZE(CONTENT i.definition AS BLOB ENCODING 'UTF-8')",
+               "XMLSERIALIZE(DOCUMENT i.definition AS CLOB)",
+               "XMLSERIALIZE(CONTENT i.definition AS CLOB)",
+               "i.definition.getClobVal()",
+               "i.definition")
+
+
+def _reread(conn, name, trace):
+    """XML of the item NAME read in the other ways until one parses; None if none does."""
+    for expr in _XML_REREAD:
+        try:
+            r = conn.fetchone("SELECT %s FROM sde.gdb_items i WHERE i.name = :n" % expr, {"n": name})
+        except Exception as e:
+            trace.append("      re-read with %s: query failed: %s" % (expr, _err(e)))
+            continue
+        x = _as_text(r[0]) if r else None
+        tag, why = _root_tag(x)
+        trace.append("      re-read with %s: %s" % (expr, ("OK, root <%s>" % tag) if tag else why))
+        if tag:
+            return x
+    return None
 
 
 def _last_part(name):
@@ -324,6 +445,10 @@ def find_feature_class(conn, owner, table, diag):
             if tag is not None and is_class_definition(r[1]):
                 return r[1], how
             trace.append("   row NAME=%s rejected: %s" % (r[0], why or "root element <%s> is not a feature class/table definition" % tag))
+            if tag is None and r[1] is not None:              # right item, unreadable text: read it other ways
+                x = _reread(conn, r[0], trace)
+                if x is not None and is_class_definition(x):
+                    return x, how + " (re-read)"
     diag["lookup_errors"] = errors
 
     # ---- 2) broad search: anything that mentions the table name
@@ -347,6 +472,12 @@ def find_feature_class(conn, owner, table, diag):
         tag, why = _root_tag(xml_text)
         names = [n for n in (name, phys, path) if n]
         exact = any(_last_part(n) == t for n in names)
+        if tag is None and xml_text is not None and exact:     # likely the right item: read it other ways
+            trace.append("   NAME=%s: %s" % (name, why))
+            x = _reread(conn, name, trace)
+            if x is not None:
+                xml_text = x
+                tag, why = _root_tag(x)
         if why is None and not is_class_definition(xml_text):
             why = "root element <%s> is not a feature class/table definition" % tag
         if why is None and not exact:
@@ -370,15 +501,16 @@ def find_feature_class(conn, owner, table, diag):
 def xml_summary(xml_text):
     """What the parser sees in a feature class XML (to show where parsing stopped)."""
     try:
-        root = _xml(xml_text)
+        root, note = parse_xml(xml_text)
     except Exception as e:
-        return "XML not parsable: %s" % _err(e)
+        return "XML not parsable: %s" % (str(e)[:400] or type(e).__name__)
     tags = {}
     for e in root.iter():
         n = _ln(e.tag)
         tags[n] = tags.get(n, 0) + 1
     keys = ("GPFieldInfoEx", "Field", "DomainName", "SubtypeFieldName", "Subtype", "SubtypeFieldInfo", "CodedValue")
-    return "root <%s>, %d chars; %s" % (_ln(root.tag), len(xml_text), ", ".join("%s=%d" % (k, tags.get(k, 0)) for k in keys))
+    return "root <%s>, %d chars%s; %s" % (_ln(root.tag), len(xml_text), (" (%s)" % note) if note else "",
+                                         ", ".join("%s=%d" % (k, tags.get(k, 0)) for k in keys))
 
 
 def load(conn, owner, table, cols, cache_key=None, log=None):
@@ -439,6 +571,14 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
                 except Exception as e:
                     codes = None
                     trace.append("domain item %s: %s" % (name, _root_tag(xml_text)[1] or _err(e)))
+                    if xml_text is not None:                  # unreadable text: read this item other ways
+                        x = _reread(conn, name, trace)
+                        if x is not None:
+                            xml_text = x
+                            try:
+                                codes = parse_domain(x)
+                            except Exception:
+                                codes = None
                 if codes is not None:
                     domains[by_upper.get(str(name).upper(), name)] = codes
                 elif xml_text is not None and _root_tag(xml_text)[0]:
