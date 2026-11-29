@@ -137,14 +137,61 @@ def _parse_xml(text):
     if _cut_off(*last):
         # never "recover" a cut-off text: that silently drops fields and subtypes -> fail, read it another way
         raise ValueError(_describe(*last))
-    try:                                      # lxml (often installed with QGIS) can recover broken XML
-        from lxml import etree as LX
-        r = LX.fromstring(_bare_tags(_clean(s)).encode("utf-8"), LX.XMLParser(recover=True, huge_tree=True))
-        if r is not None:
-            return ET.fromstring(LX.tostring(r)), "repaired by lxml (recover mode)"
+    try:
+        return _soup(_clean(s)), "read tag by tag (not well-formed XML)"
     except Exception:
         pass
     raise ValueError(_describe(*last))
+
+
+_TOKEN = re.compile(r"<!\[CDATA\[(.*?)\]\]>|<!--.*?-->|<\?.*?\?>|<![^>]*>"
+                    r"|<(/?)(?:[A-Za-z_][\w.\-]*:)?([A-Za-z_][\w.\-]*)(?:\s[^<>]*?)?(/?)>", re.S)
+
+
+def _soup(t):
+    """Element tree from tag-shaped text, without needing well-formed XML: element names without
+    prefixes, text with entities decoded, a closing tag closes the nearest open element of that name,
+    stray closing tags and anything after the root are ignored. Used only for complete (not cut-off) text."""
+    import html
+    root, stack, pos = None, [], 0
+
+    def text(s, raw=False):
+        if not stack or not s:
+            return
+        s = s if raw else html.unescape(s)
+        cur = stack[-1]
+        if len(cur):
+            cur[-1].tail = (cur[-1].tail or "") + s
+        else:
+            cur.text = (cur.text or "") + s
+
+    for m in _TOKEN.finditer(t):
+        text(t[pos:m.start()])
+        pos = m.end()
+        if m.group(0).startswith("<![CDATA["):
+            text(m.group(1), raw=True)
+            continue
+        name = m.group(3)
+        if name is None:                       # comment, processing instruction, DOCTYPE
+            continue
+        if m.group(2):                         # closing tag
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k].tag == name:
+                    del stack[k:]
+                    break
+            continue
+        if not stack and root is not None:     # after the root element: ignore
+            continue
+        el = ET.Element(name)
+        if stack:
+            stack[-1].append(el)
+        else:
+            root = el
+        if not m.group(4):
+            stack.append(el)
+    if root is None:
+        raise ValueError("no element found")
+    return root
 
 
 def _xml(text):
@@ -405,7 +452,31 @@ def _reread(conn, name, trace):
         trace.append("      re-read with %s: %s" % (expr, ("OK, root <%s>" % tag) if tag else why))
         if tag:
             return x
+    try:                                   # a driver that cuts long text: read it in 1000-character pieces
+        x = _read_chunked(conn, name)
+        tag, why = _root_tag(x)
+        trace.append("      re-read in pieces (DBMS_LOB.SUBSTR, %d chars): %s"
+                     % (len(x or ""), ("OK, root <%s>" % tag) if tag else why))
+        if tag:
+            return x
+    except Exception as e:
+        trace.append("      re-read in pieces: query failed: %s" % _err(e))
     return None
+
+
+_CHUNK = 1000          # characters per piece: at most 4000 bytes in any character set (SQL VARCHAR2 limit)
+
+
+def _read_chunked(conn, name):
+    src = "XMLSERIALIZE(CONTENT i.definition AS CLOB)"
+    r = conn.fetchone("SELECT DBMS_LOB.GETLENGTH(%s) FROM sde.gdb_items i WHERE i.name = :n" % src, {"n": name})
+    n = int(r[0]) if r and r[0] is not None else 0
+    parts = []
+    for off in range(1, min(n, 2000 * _CHUNK) + 1, _CHUNK):
+        p = conn.fetchone("SELECT DBMS_LOB.SUBSTR(%s, %d, :o) FROM sde.gdb_items i WHERE i.name = :n"
+                          % (src, _CHUNK), {"o": off, "n": name})
+        parts.append(_as_text(p[0]) if p and p[0] is not None else "")
+    return "".join(parts) if parts else None
 
 
 def _last_part(name):

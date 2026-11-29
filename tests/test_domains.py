@@ -231,6 +231,13 @@ dirty = FC_XML.replace("<HasOID>true", "<HasOID>t\x01rue & co") + "\x00\x00\x00"
 root, note = DOMMOD.parse_xml(dirty)
 check("control characters, unescaped & and NUL padding -> repaired, same result",
       note.startswith("repaired") and DOMMOD.parse_feature_class(dirty) == ref, note)
+soup = FC_XML.replace(NS, "").replace("<HasOID>true</HasOID>", "<HasOID>true&nbsp;</HasOid><Junk>")
+root, note = DOMMOD.parse_xml(soup)
+check("not well-formed (bad entity, mismatched/unclosed tags, no prefixes) -> read tag by tag, same result",
+      "tag by tag" in note and DOMMOD.parse_feature_class(soup) == ref, note)
+dom_soup = next(iter(DOMAINS.values())).replace("</Name>", "&nbsp;</Name>", 1)
+check("domain item read tag by tag gives its coded values",
+      DOMMOD.parse_domain(dom_soup) is not None and len(DOMMOD.parse_domain(dom_soup)) >= 2)
 try:
     DOMMOD.parse_xml(FC_XML[:900])
     msg = ""

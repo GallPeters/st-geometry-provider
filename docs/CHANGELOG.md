@@ -36,10 +36,11 @@
   - **XML the strict parser refuses is repaired or re-read:**
     - a declaration naming another encoding (e.g. `UTF-16`) is ignored;
     - control characters, unescaped `&` and anything after the root element (e.g. NUL padding) are removed;
-    - if still unreadable, attributes and namespace prefixes are ignored (undeclared prefixes are common in Esri XML; only element names and text are needed); then lxml's recovering parser, if installed;
-    - text that was cut off while being read is **never** "recovered" (that would silently drop fields and subtypes): the item is read again as UTF-8 `BLOB`, as `DOCUMENT`/`CONTENT` `CLOB`, with `getClobVal()` and directly, until one reading parses (feature class and domain items);
+    - if still unreadable, attributes and namespace prefixes are ignored (undeclared prefixes are common in Esri XML; only element names and text are needed); then the text is read **tag by tag**, which needs no well-formed XML at all (bad entities, mismatched or unclosed tags, broken attributes);
+    - text that was cut off while being read is **never** "recovered" (that would silently drop fields and subtypes): the item is read again as UTF-8 `BLOB`, as `DOCUMENT`/`CONTENT` `CLOB`, with `getClobVal()`, directly, and finally in 1000-character pieces (`DBMS_LOB.SUBSTR`, for drivers that cut long text), until one reading parses (feature class and domain items);
     - the details show the parser error with line, column and the text around it, each repair applied and each re-read attempt.
-  - Tests: 4 new checks in `test_evw.py`, 5 in `test_domains.py`, 6 in `test_selftest.py`.
+  - New `tools/st_xml_dump.py`: prints **one short line of codes** about the domain XML (driver, character set, each way of reading it with type/length/result, the error position, structure around the error with letters masked) - **no private data**, short enough to type by hand from a closed network.
+  - Tests: 4 new checks in `test_evw.py`, 7 in `test_domains.py`, 6 in `test_selftest.py`.
 
 ## 1.5
 
