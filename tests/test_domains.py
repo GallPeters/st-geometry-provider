@@ -164,6 +164,17 @@ check("value map on a field with one domain for all subtypes", ws["ZONE"].type()
 check("no value map where the domain differs per subtype (only _DESC is exact)", ws["LANDUSE"].type() != "ValueMap")
 check("layer without the option has no description fields",
       not any(n.endswith("_DESC") for n in [f.name() for f in QgsVectorLayer(uri.replace(" stdomains='1'", ""), "x", "stgeometry").fields()]))
+from src.valuemaps import apply_value_maps
+from src import domains as DOMMOD
+plain = QgsVectorLayer(uri.replace(" stdomains='1'", ""), "plain", "stgeometry")
+check("layer without the option gets no value maps (same table loaded with it)",
+      apply_value_maps(plain) == 0 and plain.editorWidgetSetup(plain.fields().indexOf("SUBTYPE")).type() != "ValueMap")
+# one domain for some subtypes only, no default: codes of the other subtypes have no description -> no value map
+only1 = DOMMOD.build([("SUBTYPE", "int"), ("LANDUSE", "int")], {}, "SUBTYPE", {"1": "A", "2": "B"},
+                     {("1", "LANDUSE"): "LU_R"}, {"LU_R": {"0": "Res-0"}})
+lu1 = [d for d in only1 if d.name == "LANDUSE_DESC"][0]
+check("domain on some subtypes only -> _DESC exact, no field-wide value map",
+      lu1.valuemap is None and lu1.fn(0, 1) == "Res-0" and lu1.fn(0, 2) is None)
 # tolerant parser: alternative layout - <Field> elements, DomainName nested in <Domain>, coded values inline
 from src import domains as DOMMOD
 ALT = ('<?xml version="1.0"?><esri:DEFeatureClassInfo xmlns:esri="http://www.esri.com/schemas/ArcGIS/10.1" '

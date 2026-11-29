@@ -22,6 +22,15 @@
 - **Domains always logged:** every layer logs what was found ("domains - feature class found by …; N description field(s), M value map(s)") or why nothing was found.
 - **Warning when an older version is still active:** after installing without restarting QGIS (or with a second copy installed), a message bar and the log say "restart QGIS".
 - New `tools/st_domains_check.py` (console check script) and tests: `test_selftest.py` (19 checks, healthy setup plus typical failures); an alternative XML layout in `test_domains.py`.
+- **Review fixes (versioned view, domains):**
+  - *Edited features* in the hybrid read are converted by Esri in the same query: never the local decoder (edit tables can be written by other clients), no per-row round trips to the server, and their `POINTS` blob is no longer transferred.
+  - The unedited part uses two separate `NOT IN` subqueries (`A<n>`, `D<n>`) instead of one `NOT IN (… UNION ALL …)`, so Oracle always runs hash anti-joins rather than a possible per-row filter on large tables.
+  - The hybrid read matches on the registered row id column (what `D<n>.SDE_DELETES_ROW_ID` holds), even when the layer uses a different key column; previously deletes could be missed with a custom `key=`.
+  - A server fallback for an unedited row reads the base table instead of `_EVW`.
+  - Value maps are applied only to layers with the descriptions option on (previously a second layer of the same table without the option got them too); table names with mixed case are found.
+  - No field-wide value map when a domain is set on some subtypes only and the field has no default domain (the `_DESC` field stays exact).
+  - Feature class lookup by `<database>.OWNER.TABLE` escapes `_` in the `LIKE` pattern.
+  - Tests: 4 new checks in `test_evw.py`, 2 in `test_domains.py`.
 
 ## 1.5
 

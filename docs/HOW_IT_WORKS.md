@@ -250,9 +250,9 @@ Credentials come from the QGIS connection or authentication config. If none are 
 | Features | Read from | Why it's exact |
 |---|---|---|
 | **Never edited** (OBJECTID in neither delta table `A<n>` nor `D<n>`) | the **base table**, with the ST index, parallel strips and the local decoder | Without any edit, the base row *is* the DEFAULT row |
-| **Edited** (OBJECTID in `A<n>` or `D<n>`) | **`<TABLE>_EVW`** | Esri's view decides their DEFAULT state (updated, inserted or deleted) |
+| **Edited** (OBJECTID in `A<n>` or `D<n>`) | **`<TABLE>_EVW`**, shapes converted by Esri (`sde.st_asbinary`) in the same query | Esri's view decides their DEFAULT state (updated, inserted or deleted); edit tables may be written by other clients, so their shapes never go through the local decoder |
 
-`<n>` is the feature class's registration id in `SDE.TABLE_REGISTRY`. The edited set is re-read on every map read, so edits show up as soon as they're saved. Unless edits are never compressed, the edited share is small, and the read costs about the same as a plain table read.
+`<n>` is the feature class's registration id in `SDE.TABLE_REGISTRY`; the match is always on its registered row id column (the one `D<n>.SDE_DELETES_ROW_ID` refers to), even when the layer uses another key. The unedited part uses two separate `NOT IN` subqueries (one per delta table), which Oracle runs as hash anti-joins on every version. The edited set is re-read on every map read, so edits show up as soon as they're saved. Unless edits are never compressed, the edited share is small, and the read costs about the same as a plain table read.
 
 The log shows `versioned view read as hybrid …` when the layer loads, and the timing log shows `evw=hybrid`. If the delta tables aren't visible to your user, the plugin reads `_EVW` directly (slower, same result).
 

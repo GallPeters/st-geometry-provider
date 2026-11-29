@@ -86,6 +86,33 @@ for par in (1, 4):
     check("parallel %d: zoomed-in view == expected EVW features" % par, ids == exp, "%d vs %d" % (len(ids), len(exp)))
 check("feature count (hybrid)", lyr.dataProvider().featureCount() == len(EVW), str(lyr.dataProvider().featureCount()))
 
+# edited rows: Esri converts them in the same query (no local decoding, no per-row round trips)
+B.set_parallel_degree(1)
+SQL_LOG.clear()
+feats = list(lyr.getFeatures())
+evw_q = [q for q in SQL_LOG if '"BLDG_EVW" t' in q]
+base_q = [q for q in SQL_LOG if '"BLDG" t' in q and "NOT IN (SELECT" in q]
+check("edited part: unconditional sde.st_asbinary, POINTS blob not fetched",
+      len(evw_q) == 1 and "THEN NULL ELSE sde.st_asbinary" not in evw_q[0]
+      and "sde.st_asbinary(" in evw_q[0] and ".points" not in evw_q[0])
+check("unedited part: two separate NOT IN anti-joins (A and D tables)",
+      len(base_q) == 1 and base_q[0].count("NOT IN (SELECT") == 2 and "UNION ALL" not in base_q[0])
+check("no per-row server fallback for edited rows",
+      not any("= :k" in q for q in SQL_LOG), "%d fallback queries" % sum("= :k" in q for q in SQL_LOG))
+# fast overview + hybrid: edited rows still placed by Esri
+B.set_overview(True)
+from qgis.core import QgsSimplifyMethod
+req = QgsFeatureRequest()
+sm = QgsSimplifyMethod()
+sm.setMethodType(QgsSimplifyMethod.OptimizeForRendering)
+sm.setTolerance(1e-7)
+sm.setThreshold(1.0)
+req.setSimplifyMethod(sm)
+ov = {f.id(): f for f in lyr.getFeatures(req)}
+check("overview + hybrid: edited buildings where Esri says",
+      all(o in ov and abs(ov[o].geometry().boundingBox().xMinimum() - by_id[o]["minx"]) < 1e-9 for o in UPD))
+B.set_overview(False)
+
 # envelope safety net on the plain table layer too: a corrupt blob never ends up misplaced
 base = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1'", "base", "stgeometry")
 good = ROWS[100]

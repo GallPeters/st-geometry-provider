@@ -25,6 +25,9 @@ def apply_value_maps(layer):
     try:
         if layer is None or layer.providerType() != PROVIDER_KEY or not layer.isValid():
             return 0
+        u = QgsDataSourceUri(layer.source())
+        if not (u.hasParam("stdomains") and u.param("stdomains") == "1"):
+            return 0                                       # descriptions option off for this layer
         from .provider import DOMAIN_INFO
         info = DOMAIN_INFO.get(_label(layer)) or []
         fields = layer.fields()

@@ -406,6 +406,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             def W(e):
                 return e
         sel = [s.key_sql] + [s.cols[i].sql for i in real_sel]
+        esel = None                                            # select list of the edited-rows part (hybrid EVW)
         if self._need_geom:
             if s.dec is not None:
                 sel += ["%s.entity" % g, "%s.numpts" % g, "%s.area" % g,
@@ -414,14 +415,28 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                          % (small, g, ",".join(str(e) for e in s.dec.entities), g)) if self._ov else
                         ("CASE WHEN %s.entity IN (%s) THEN NULL ELSE sde.st_asbinary(%s) END"
                          % (g, ",".join(str(e) for e in s.dec.entities), g))]
+                if s.changed_sql:
+                    # edited rows (few) come from ArcGIS's delta tables, which other clients may have
+                    # written differently: Esri converts them in the same query - never the local
+                    # decoder, and no per-row fallback round trips; their POINTS blob is not sent
+                    esel = list(sel)
+                    esel[-2] = "NULL"
+                    esel[-1] = W("sde.st_asbinary(%s)" % g)
             else:
                 sel.append(W("sde.st_asbinary(%s)" % g))
+        if esel is None:
+            esel = sel
         self._has_cad = bool(self._need_geom and s.cad_sql)
         if self._has_cad:
             sel.append(W(s.cad_sql))
+            if esel is not sel:
+                esel.append(W(s.cad_sql))
         if self._ov:                                           # last two columns: cell of sub-cell rows
-            sel += ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small, g, tol),
-                    "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small, g, tol)]
+            cells = ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small, g, tol),
+                     "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small, g, tol)]
+            sel += cells
+            if esel is not sel:
+                esel += cells
             self._seen = set()
         where, params = [], {}
         if s.subset:
@@ -486,8 +501,9 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         edit_where = None
         if s.changed_sql:
             # hybrid versioned read: unedited rows from the base table, edited rows through <TABLE>_EVW
-            edit_where = where + ["%s IN %s" % (s.key_sql, s.changed_sql)]
-            where = where + ["%s NOT IN %s" % (s.key_sql, s.changed_sql)]
+            unedited, edited = s.changed_sql
+            edit_where = where + [edited]
+            where = where + [unedited]
             self._plan_info += " evw=hybrid"
         base_sql = "SELECT %s FROM %s t" % (", ".join(sel), s.base_rel if s.changed_sql else s.relation)
 
@@ -545,7 +561,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                     self._parts = [(make_sql("(%s)" % c), params) for c in conds]
 
         if edit_where is not None:
-            esql = "SELECT %s FROM %s t WHERE %s" % (", ".join(sel), s.relation, " AND ".join(edit_where))
+            esql = "SELECT %s FROM %s t WHERE %s" % (", ".join(esel), s.relation, " AND ".join(edit_where))
             if push_limit:
                 esql += " FETCH FIRST %d ROWS ONLY" % int(lim)
             self._parts = list(self._parts) + [(esql, params)]
@@ -652,8 +668,10 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         try:
             if self._srv_conn is None:
                 self._srv_conn = self._s.backend.acquire()
+            # hybrid EVW: only unedited rows (base table) reach this - edited rows are converted inline
+            rel = self._s.base_rel if self._s.changed_sql else self._s.relation
             r = self._srv_conn.fetchone("SELECT sde.st_asbinary(%s) FROM %s t WHERE %s = :k"
-                                        % (self._s.geom_sql, self._s.relation, self._s.key_sql), {"k": int(fid)})
+                                        % (self._s.geom_sql, rel, self._s.key_sql), {"k": int(fid)})
             self._n_fallback += 1
             return wkb_to_geometry(r[0]) if r else None
         except Exception as e:
@@ -981,7 +999,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                     C.log("%s: domain descriptions not available: %s" % (self._label, e), "warning")
                 for d in self._desc:
                     self._fields.append(QgsField(d.name, C.make_field_type("string"), "description"))
-                DOMAIN_INFO[self._label] = self._desc
+                DOMAIN_INFO[self._label.upper()] = self._desc      # valuemaps looks up OWNER.TABLE upper-case
             if u.hasParam("stkeys"):
                 try:
                     lo, hi = u.param("stkeys").split(",")
@@ -1187,21 +1205,30 @@ class StGeometryProvider(QgsVectorDataProvider):
         tables) are identical in the base table and in <TABLE>_EVW, so they are read from the base table
         (ST index, strips, local decoder); only edited features are read through <TABLE>_EVW."""
         try:
-            r = conn.fetchone("SELECT registration_id FROM sde.table_registry WHERE owner = :o AND table_name = :t",
-                              {"o": owner, "t": table})
+            r = conn.fetchone("SELECT registration_id, rowid_column FROM sde.table_registry "
+                              "WHERE owner = :o AND table_name = :t", {"o": owner, "t": table})
             if not r or r[0] is None:
                 raise RuntimeError("not in SDE.TABLE_REGISTRY")
             reg = int(r[0])
+            # D<n>.SDE_DELETES_ROW_ID holds values of the REGISTERED row id column, which is not
+            # necessarily the layer key (key='...' in the source): always match on the row id column
+            rid = str(r[1]) if len(r) > 1 and r[1] else key
+            if rid not in [c.name for c in self._cols]:
+                raise RuntimeError("row id column %s not readable" % rid)
             a_t, d_t = "A%d" % reg, "D%d" % reg
             found = set(x[0] for x in conn.fetchall(
                 "SELECT table_name FROM all_tables WHERE owner = :o AND table_name IN (:a, :d)",
                 {"o": owner, "a": a_t, "d": d_t}))
             if found != {a_t, d_t}:
                 raise RuntimeError("delta tables %s/%s not visible" % (a_t, d_t))
-            k = qi(key)
-            self._changed_sql = ("(SELECT %s FROM %s.%s WHERE %s IS NOT NULL UNION ALL "
-                                 "SELECT SDE_DELETES_ROW_ID FROM %s.%s WHERE SDE_DELETES_ROW_ID IS NOT NULL)"
-                                 % (k, qi(owner), qi(a_t), k, qi(owner), qi(d_t)))
+            k = qi(rid)
+            adds = "SELECT %s FROM %s.%s WHERE %s IS NOT NULL" % (k, qi(owner), qi(a_t), k)
+            dels = ("SELECT SDE_DELETES_ROW_ID FROM %s.%s WHERE SDE_DELETES_ROW_ID IS NOT NULL"
+                    % (qi(owner), qi(d_t)))
+            # unedited: two plain NOT IN subqueries -> two hash anti-joins on every Oracle version
+            # (a NOT IN over a UNION ALL is not always unnested and can run as a per-row FILTER)
+            self._changed_sql = ("t.%s NOT IN (%s) AND t.%s NOT IN (%s)" % (k, adds, k, dels),
+                                 "t.%s IN (%s UNION ALL %s)" % (k, adds, dels))
             self._base_rel = base
             EVW_INFO[self._label] = "hybrid (delta tables %s/%s)" % (a_t, d_t)
             C.log("%s: versioned view read as hybrid (unedited rows from the base table, edited rows "
@@ -1417,11 +1444,10 @@ class StGeometryProvider(QgsVectorDataProvider):
                 conn = self._backend.acquire()
                 if self._changed_sql:
                     sub = (" AND (%s)" % self._subset) if self._subset else ""
-                    k = "t." + qi(self._key)
-                    r = conn.fetchone("SELECT (SELECT COUNT(*) FROM %s t WHERE %s NOT IN %s%s) + "
-                                      "(SELECT COUNT(*) FROM %s t WHERE %s IN %s%s) FROM dual"
-                                      % (self._base_rel, k, self._changed_sql, sub,
-                                         self._relation, k, self._changed_sql, sub))
+                    unedited, edited = self._changed_sql
+                    r = conn.fetchone("SELECT (SELECT COUNT(*) FROM %s t WHERE %s%s) + "
+                                      "(SELECT COUNT(*) FROM %s t WHERE %s%s) FROM dual"
+                                      % (self._base_rel, unedited, sub, self._relation, edited, sub))
                 else:
                     r = conn.fetchone("SELECT COUNT(*) FROM %s t%s" % (self._relation, self._where()))
                 self._count = int(r[0])

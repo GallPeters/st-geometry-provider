@@ -187,7 +187,10 @@ def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
         values = set(default.values())
         for m in per_sub.values():
             values.update(m.values())
-        varying = bool(per_sub) and (len(per_sub_names) > 1 or (default_name and per_sub_names != {default_name}))
+        varying = bool(per_sub) and (len(per_sub_names) > 1 or (default_name and per_sub_names != {default_name})
+                                     # no default domain and some subtypes without one: codes of those
+                                     # subtypes have no description, a field-wide value map would invent one
+                                     or (not default and sub_idx is not None and len(per_sub) < len(subtypes)))
         if per_sub and sub_idx is not None:
             def fn(v, s, ps=per_sub, d=default, nm=numeric, snm=sub_numeric):
                 if v is None:
@@ -233,7 +236,8 @@ def find_feature_class(conn, owner, table, diag):
     pn = ("%s.%s" % (owner, table)).upper()
     tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}),
              ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}),
-             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn", {"pn": "%." + pn}))
+             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn ESCAPE '\\'",
+              {"pn": "%." + pn.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")}))
     for how, where, binds in tries:
         for name, xml_text in _fetch_xml(conn, where, binds, diag):
             if is_class_definition(xml_text):

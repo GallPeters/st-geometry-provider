@@ -150,7 +150,7 @@ class FakeConn(B._ConnBase):
                 ("OBJECTID", "NUMBER", 38, 0), ("NAME", "NVARCHAR2", None, None),
                 ("HEIGHT", "NUMBER", 10, 2), ("CREATED", "DATE", None, None), ("SHAPE", "ST_GEOMETRY", None, None)])
         if "SDE.TABLE_REGISTRY" in u and "REGISTRATION_ID" in u:
-            return FakeRows(["REGISTRATION_ID"], [(77,)])
+            return FakeRows(["REGISTRATION_ID", "ROWID_COLUMN"], [(77, "OBJECTID")])
         if "SDE.TABLE_REGISTRY" in u:
             return FakeRows(["ROWID_COLUMN"], [("OBJECTID",)])
         if "FROM ALL_VIEWS" in u:
@@ -234,6 +234,8 @@ class FakeConn(B._ConnBase):
 
     def _val(self, c, r):
         cu = c.upper()
+        if cu == "NULL":
+            return None
         if cu.startswith("CASE WHEN"):
             return self._case(c, r)
         if "ST_ASBINARY" in cu:
