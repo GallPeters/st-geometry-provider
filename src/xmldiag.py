@@ -24,6 +24,7 @@ Legend
   X=    the document from SDE.SDE_XML_DOC<n>: number of document tables, m registered / u guessed,
         stored as p plain / z zlib / d deflate / g gzip / h after a header / s text / r table not readable /
         ?<hex> unknown, then s/b, length and the result as above (X=..0 = not found)
+  R=    only when the document was not read: rows:bytes:first 8 bytes in hex (compression header, no content)
   L     description fields the plugin built   F fields with a domain   S subtypes   K domains read/needed
   E     structure around the first parser error (letters a, digits 9)
 """
@@ -144,12 +145,15 @@ def code_line(conn, kind, owner, table, cols, version="?"):
                           "g" if "gzip" in how else "h" if "after" in how else "s" if how.endswith("text") else
                           "r" if "not readable" in how else ("?" + how.rsplit(" ", 1)[-1]) if "unknown" in how else "-")
                     tok = "X=%d%s%s" % (len(store), "m" if mapped else "u", hc)
+                    raw = d.get("xml_raw")
                     if x is None:
                         out.append(tok + "0")
                     else:
                         res, err = _classify(x)
                         first_err = first_err or err
                         out.append("%s%s%d%s" % (tok, "b" if isinstance(x, (bytes, bytearray)) else "s", len(x), res))
+                        if res not in ("+", "r", "t") and raw:         # not read: the raw document's shape
+                            out.append("R=%d:%d:%s" % raw)
                 continue
             vk = "b" if isinstance(v, (bytes, bytearray)) else ("s" if isinstance(v, str) else "o")
             v = DOM._as_text(v)

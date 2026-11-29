@@ -484,8 +484,57 @@ def _xml_store(conn, diag):
     return diag["_store"]
 
 
+def _looks_xml(x):
+    s = x.lstrip() if isinstance(x, (bytes, bytearray)) else b""
+    return (s[:1] == b"<" or s[:3] == b"\xef\xbb\xbf" or s[:2] in (b"\xff\xfe", b"\xfe\xff")
+            or s[:2] == b"<\x00" or s[:2] == b"\x00<")
+
+
+def _inflate(b, wb):
+    """Every compressed stream of kind `wb` in `b` (back to back, small gaps allowed), joined; None unless
+    the first stream ends properly and gives XML. A stream that only half decodes is never accepted."""
+    import zlib
+    out, rest, n = b"", b, 0
+    while rest:
+        d = zlib.decompressobj(wb)
+        try:
+            part = d.decompress(rest) + d.flush()
+        except zlib.error:
+            part = None
+        if part is None or not d.eof:
+            if n == 0:
+                return None
+            nxt = None                               # a gap / small header before the next piece
+            for i in range(1, min(len(rest), 32)):
+                if wb > 0 and not (rest[i] == 0x78 and i + 1 < len(rest) and rest[i + 1] in (0x01, 0x5E, 0x9C, 0xDA)):
+                    continue
+                if _inflate_one(rest[i:], wb):
+                    nxt = i
+                    break
+            if nxt is None:
+                break
+            rest = rest[nxt:]
+            continue
+        if n == 0 and not _looks_xml(part):
+            return None
+        out, rest, n = out + part, d.unused_data, n + 1
+        rest = rest if rest.strip(b"\x00") else b""
+    return (out, n) if n else None
+
+
+def _inflate_one(b, wb):
+    import zlib
+    d = zlib.decompressobj(wb)
+    try:
+        d.decompress(b[:4096])
+    except zlib.error:
+        return False
+    return True
+
+
 def _unpack(b):
-    """(XML text or bytes, how) from an SDE_XML document: plain, zlib/deflate/gzip, or after a header."""
+    """(XML text or bytes, how) from an SDE_XML document: plain, zlib/deflate/gzip (also after a small
+    header and in several pieces). Only a result that really is XML is accepted."""
     import zlib
     if b is None:
         return None, "empty"
@@ -494,24 +543,23 @@ def _unpack(b):
     if isinstance(b, str):
         return b, "text"
     b = bytes(b)
-    s = b.lstrip()
-    if s[:1] == b"<" or s[:3] == b"\xef\xbb\xbf" or s[:2] in (b"\xff\xfe", b"\xfe\xff"):
+    if _looks_xml(b):
         return b, "plain"
-    for wb, how in ((zlib.MAX_WBITS, "zlib"), (-zlib.MAX_WBITS, "deflate"), (47, "gzip")):
-        try:
-            return zlib.decompressobj(wb).decompress(b), how
-        except zlib.error:
-            pass
-    for i in range(1, min(len(b) - 2, 64)):                     # a compressed stream after a small header
-        if b[i] == 0x78 and b[i + 1] in (0x01, 0x5E, 0x9C, 0xDA):
-            try:
-                return zlib.decompressobj().decompress(b[i:]), "zlib after %d bytes" % i
-            except zlib.error:
-                pass
+    kinds = ((zlib.MAX_WBITS, "zlib"), (47, "gzip"), (-zlib.MAX_WBITS, "deflate"))
+    for i in range(0, min(len(b) - 1, 64)):                   # i > 0: after a small header
+        for wb, how in kinds:
+            if wb == zlib.MAX_WBITS and not (b[i] == 0x78 and b[i + 1] in (0x01, 0x5E, 0x9C, 0xDA)):
+                continue
+            if wb == 47 and b[i:i + 2] != b"\x1f\x8b":
+                continue
+            r = _inflate(b[i:], wb)
+            if r:
+                x, n = r
+                return x, "%s%s%s" % (how, " after %d bytes" % i if i else "", " in %d pieces" % n if n > 1 else "")
     k = b.find(b"<")
     if 0 < k < 64:
         return b[k:], "text after %d bytes" % k
-    return b, "unknown format, starts %s" % b[:4].hex()
+    return b, "unknown format, %d bytes, starts %s" % (len(b), b[:8].hex())
 
 
 def _sde_xml_doc(conn, xid, name, diag):
@@ -520,14 +568,22 @@ def _sde_xml_doc(conn, xid, name, diag):
     part = str(name or "").replace("/", "\\").rsplit("\\", 1)[-1].rsplit(".", 1)[-1].upper()
     for t, idc, docc in store:
         try:
-            r = conn.fetchone('SELECT "%s" FROM SDE."%s" WHERE "%s" = :i' % (docc, t, idc), {"i": int(xid)})
+            rows = conn.fetchall('SELECT "%s" FROM SDE."%s" WHERE "%s" = :i' % (docc, t, idc), {"i": int(xid)})
         except Exception as e:
             diag["xml_unpack"] = "SDE.%s not readable: %s" % (t, _err(e))
             continue
-        if not r or r[0] is None:
+        vals = []
+        for r in rows or []:
+            v = r[0].read() if hasattr(r[0], "read") else r[0]
+            if v is not None:
+                vals.append(v)
+        if not vals:
             continue
-        x, how = _unpack(r[0])
-        diag["xml_unpack"] = "SDE.%s, %s" % (t, how)
+        raw = vals[0] if len(vals) == 1 else (
+            "".join(vals) if all(isinstance(v, str) for v in vals) else b"".join(bytes(v) for v in vals))
+        diag["xml_raw"] = (len(vals), len(raw), bytes(raw[:8]).hex() if not isinstance(raw, str) else "s")
+        x, how = _unpack(raw)
+        diag["xml_unpack"] = "SDE.%s, %s%s" % (t, how, ", %d rows joined" % len(vals) if len(vals) > 1 else "")
         if not mapped and part:                      # unregistered: the document must name this item
             txt = x.decode("utf-8", "ignore") if isinstance(x, (bytes, bytearray)) else str(x)
             if part not in txt.upper():

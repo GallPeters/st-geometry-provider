@@ -313,6 +313,25 @@ for mapped, packed in ((True, True), (False, False)):
     want = "X=1m" if mapped else "X=2u"
     check("code line (%s): '6i' and the document read" % want,
           " 1e " in line and "6i" in line and (want + ("z" if packed else "p")) in line and "L=3 F=2 S=3 K=4/4" in line, line)
+import struct
+_big = ("<DEFeatureClassInfo>" + "<GPFieldInfoEx><Name>F%d</Name></GPFieldInfoEx>" * 4000 + "</DEFeatureClassInfo>")
+_big = (_big % tuple(range(4000))).encode("utf-8")
+_raw_def = zlib.compressobj(9, zlib.DEFLATED, -15)
+_raw_def = _raw_def.compress(_big) + _raw_def.flush()
+_cases = {
+    "zlib": zlib.compress(_big),
+    "zlib after a 4-byte length header": struct.pack("<I", len(_big)) + zlib.compress(_big),
+    "zlib in 3 pieces with length headers": b"".join(struct.pack("<I", len(p)) + zlib.compress(p)
+                                                     for p in (_big[:30000], _big[30000:60000], _big[60000:])),
+    "raw deflate": _raw_def,
+    "gzip after 8 bytes": b"\x00" * 8 + __import__("gzip").compress(_big),
+}
+for nm, blob in _cases.items():
+    x, how = DOMMOD._unpack(blob)
+    check("SDE_XML document unpacked exactly: %s" % nm, x == _big, how)
+x, how = DOMMOD._unpack(bytes(c for c in range(7, 250) if c != 0x3C) * 3)
+check("unknown document format is not 'decoded' into garbage; header reported", "unknown format" in how
+      and "0708090a0b0c0d0e" in how, how)
 ARC["on"] = False
 DOMMOD._CACHE.clear()
 DOMMOD._EXPR_OK[0] = None
