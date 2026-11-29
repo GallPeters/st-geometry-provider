@@ -78,7 +78,22 @@ globals()["FC_FOUND_BY"] = "bare_other_owner"     # only <x>.TABLE, and another 
 out, by = run()
 check("ambiguous bare table name (two owners) is not guessed", by["Domains"][0] == "PROBLEM"
       and "not found in SDE.GDB_ITEMS" in by["Domains"][1], by["Domains"][1][:110])
+details = [m for st, c, m in out if c == "Domains (details)"]
+check("not found -> details list every candidate and why it was rejected",
+      any("A.BLDG" in m and "CANDIDATE" in m for m in details) and any("not guessing" in m for m in details)
+      and any("search PHYSICALNAME = OWNER.TABLE" in m for m in details), "\n".join(details)[:300])
+globals()["FC_FOUND_BY"] = "path"                 # only PATH names it; a look-alike BLDG_OLD and a domain item around
+out, by = run()
+details = [m for st, c, m in out if c == "Domains (details)"]
+check("feature class named only in PATH is found; look-alikes rejected with a reason",
+      by["Domains"][0] == "OK" and "broad search" in by["Domains"][1]
+      and any("GIS.BLDG_OLD" in m and "not exactly BLDG" in m for m in details)
+      and any("BLDG_KIND" in m and "not a feature class" in m for m in details)
+      and any("parser sees: root <DEFeatureClassInfo>" in m for m in details), "\n".join(details)[:400])
 globals()["FC_FOUND_BY"] = "physical"
+from src import domains as DOMMOD
+check("XML with a UTF-16 declaration in a str is parsed",
+      DOMMOD._ln(DOMMOD._xml('<?xml version="1.0" encoding="UTF-16"?><a><b/></a>').tag) == "a")
 
 P.STALE[0] = True
 out, by = run()

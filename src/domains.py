@@ -12,6 +12,7 @@ Per feature:  (subtype code, field) -> domain -> code -> description.
 If a subtype defines no domain for a field, the field's default domain applies (as in ArcGIS).
 """
 
+import re
 import xml.etree.ElementTree as ET
 
 NUMERIC = ("int", "int64", "double")
@@ -33,14 +34,29 @@ def _iter(el, name):
     return (e for e in el.iter() if _ln(e.tag) == name)
 
 
+_DECL = re.compile(r"^\s*<\?xml[^>]*\?>", re.I)
+
+
 def _xml(text):
     if text is None:
         return None
     if hasattr(text, "read"):
         text = text.read()
-    if isinstance(text, str):
-        text = text.encode("utf-8")       # ElementTree refuses str with an encoding declaration
-    return ET.fromstring(text)
+    if isinstance(text, (bytes, bytearray)):
+        try:
+            return ET.fromstring(bytes(text))
+        except ET.ParseError:
+            for enc in ("utf-8", "utf-16"):
+                try:
+                    text = bytes(text).decode(enc)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            else:
+                raise
+    # str: the declaration may name an encoding (e.g. UTF-16) the text no longer has -> drop it
+    text = _DECL.sub("", str(text).lstrip("﻿"), count=1)
+    return ET.fromstring(text.encode("utf-8"))
 
 
 def norm(v, numeric):
@@ -218,49 +234,151 @@ DIAG = {}          # "OWNER.TABLE" -> what happened (used by Run tests and the l
 _XML_EXPR = ("XMLSERIALIZE(CONTENT i.definition AS CLOB)", "i.definition.getClobVal()", "i.definition")
 
 
-def _fetch_xml(conn, where, binds, diag):
-    """[(name, xml)] for the GDB_ITEMS rows matching `where`, trying the ways the XML column can be read."""
+def _err(e):
+    t = str(e)
+    return (t.splitlines()[0][:150] if t else type(e).__name__)
+
+
+def _as_text(x):
+    """XML column value -> str/bytes (LOB objects read, Qt values converted)."""
+    if x is None:
+        return None
+    if hasattr(x, "read"):
+        x = x.read()
+    if isinstance(x, (str, bytes, bytearray)):
+        return x
+    for m in ("toString", "getStringVal", "value"):        # driver-specific wrappers
+        f = getattr(x, m, None)
+        if callable(f):
+            try:
+                v = f()
+                if isinstance(v, (str, bytes)):
+                    return v
+            except Exception:
+                pass
+    return str(x)
+
+
+def _fetch_xml(conn, where, binds, diag, extra=""):
+    """[(name, xml, extra cols...)] for the GDB_ITEMS rows matching `where`, trying the ways the XML
+    column can be read. Rows with an empty definition are kept (xml None) so they can be reported."""
     last = None
     for expr in _XML_EXPR:
         try:
-            rows = conn.fetchall("SELECT i.name, %s FROM sde.gdb_items i WHERE %s" % (expr, where), binds)
+            rows = conn.fetchall("SELECT i.name, %s%s FROM sde.gdb_items i WHERE %s" % (expr, extra, where), binds)
             diag["xml_read"] = expr
-            return [(n, x.read() if hasattr(x, "read") else x) for n, x in rows if x]
+            return [(r[0], _as_text(r[1])) + tuple(r[2:]) for r in rows]
         except Exception as e:
             last = e
-    raise RuntimeError(str(last))
+    raise RuntimeError(_err(last))
 
 
 def _like(s):
     return s.replace("\\", "\\\\").replace("_", "\\_").replace("%", "\\%")
 
 
+def _root_tag(xml_text):
+    """(root element name, None) or (None, why the XML could not be read)."""
+    if xml_text is None:
+        return None, "DEFINITION is empty"
+    try:
+        return _ln(_xml(xml_text).tag), None
+    except Exception as e:
+        return None, "XML not parsable (%s, %d chars): %s" % (type(xml_text).__name__, len(xml_text), _err(e))
+
+
+def _last_part(name):
+    s = str(name or "").replace("/", "\\").rsplit("\\", 1)[-1]
+    return s.rsplit(".", 1)[-1].upper()
+
+
+def _parts(name):
+    return [p.upper() for p in str(name or "").replace("/", "\\").replace("\\", ".").split(".") if p]
+
+
 def find_feature_class(conn, owner, table, diag):
-    """(xml, how found) of OWNER.TABLE in SDE.GDB_ITEMS.
-    Geodatabases name items differently (OWNER.TABLE, DATABASE.OWNER.TABLE, or the bare TABLE), so the
-    qualified forms are tried first, then the bare table name. Each lookup runs on its own: one that
-    fails (e.g. no PHYSICALNAME column in an older geodatabase) does not stop the others."""
+    """(xml, how found) of OWNER.TABLE in SDE.GDB_ITEMS (matching is case-insensitive).
+    1) the usual names: OWNER.TABLE in PHYSICALNAME / NAME, <database>.OWNER.TABLE, the bare TABLE;
+    2) else every item whose NAME, PHYSICALNAME or PATH contains TABLE: accepted when its last name part is
+       exactly TABLE and the choice is unambiguous (the owner decides between several).
+    Every step, every candidate and why it was rejected is written to diag['trace']."""
     pn = ("%s.%s" % (owner, table)).upper()
     t = table.upper()
-    tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}, False),
-             ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}, False),
-             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn ESCAPE '\\'", {"pn": "%." + _like(pn)}, False),
-             ("NAME = TABLE", "UPPER(i.name) = :t", {"t": t}, False),
-             ("PHYSICALNAME = TABLE", "UPPER(i.physicalname) = :t", {"t": t}, False),
-             # any qualifier: accepted only when exactly one feature class matches (no other owner's table)
-             ("NAME = <any>.TABLE", "UPPER(i.name) LIKE :t ESCAPE '\\'", {"t": "%." + _like(t)}, True))
+    trace = diag.setdefault("trace", [])
+    tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}),
+             ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}),
+             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn ESCAPE '\\'", {"pn": "%." + _like(pn)}),
+             ("NAME = TABLE", "UPPER(i.name) = :t", {"t": t}),
+             ("PHYSICALNAME = TABLE", "UPPER(i.physicalname) = :t", {"t": t}))
     errors = []
-    for how, where, binds, unique in tries:
+    for how, where, binds in tries:
         try:
             rows = _fetch_xml(conn, where, binds, diag)
         except Exception as e:
-            errors.append("%s: %s" % (how, str(e).splitlines()[0][:120] if str(e) else e))
+            errors.append("%s: %s" % (how, _err(e)))
+            trace.append("search %s -> query failed: %s" % (how, _err(e)))
             continue
-        hits = [x for _n, x in rows if is_class_definition(x)]
-        if hits and (not unique or len(hits) == 1):
-            return hits[0], how
+        trace.append("search %s -> %d row(s)" % (how, len(rows)))
+        for r in rows:
+            tag, why = _root_tag(r[1])
+            if tag is not None and is_class_definition(r[1]):
+                return r[1], how
+            trace.append("   row NAME=%s rejected: %s" % (r[0], why or "root element <%s> is not a feature class/table definition" % tag))
     diag["lookup_errors"] = errors
+
+    # ---- 2) broad search: anything that mentions the table name
+    cands, extra_cols = [], ""
+    for extra in (", i.physicalname, i.path, (SELECT y.name FROM sde.gdb_itemtypes y WHERE y.uuid = i.type)",
+                  ", i.physicalname, i.path, NULL", ", NULL, i.path, NULL", ", NULL, NULL, NULL"):
+        cols = [c for c in ("i.name", "i.physicalname", "i.path") if c in extra or c == "i.name"]
+        where = " OR ".join("UPPER(%s) LIKE :c ESCAPE '\\'" % c for c in cols)
+        try:
+            cands = _fetch_xml(conn, "(%s) AND ROWNUM <= 50" % where, {"c": "%" + _like(t) + "%"}, diag, extra)
+            extra_cols = extra
+            break
+        except Exception as e:
+            trace.append("broad search (%s) failed: %s" % (", ".join(cols), _err(e)))
+    if not extra_cols and not cands:
+        return None, None
+    trace.append("broad search: %d item(s) whose NAME/PHYSICALNAME/PATH contains '%s'%s"
+                 % (len(cands), t, " (first 50)" if len(cands) >= 50 else ""))
+    good = []
+    for name, xml_text, phys, path, typ in cands:
+        tag, why = _root_tag(xml_text)
+        names = [n for n in (name, phys, path) if n]
+        exact = any(_last_part(n) == t for n in names)
+        if why is None and not is_class_definition(xml_text):
+            why = "root element <%s> is not a feature class/table definition" % tag
+        if why is None and not exact:
+            why = "last name part is not exactly %s" % t
+        trace.append("   NAME=%s | PHYSICALNAME=%s | PATH=%s | TYPE=%s | root=%s -> %s"
+                     % (name, phys if phys is not None else "-", path if path is not None else "-",
+                        typ if typ is not None else "-", tag or "-", why or "CANDIDATE"))
+        if why is None:
+            good.append((name, xml_text, any(owner.upper() in _parts(n) for n in names)))
+    if len(good) > 1:
+        own = [g for g in good if g[2]]
+        if len(own) == 1:
+            good = own
+    if len(good) == 1:
+        return good[0][1], "broad search (NAME '%s')" % good[0][0]
+    if len(good) > 1:
+        trace.append("   %d candidates and none names owner %s - not guessing" % (len(good), owner.upper()))
     return None, None
+
+
+def xml_summary(xml_text):
+    """What the parser sees in a feature class XML (to show where parsing stopped)."""
+    try:
+        root = _xml(xml_text)
+    except Exception as e:
+        return "XML not parsable: %s" % _err(e)
+    tags = {}
+    for e in root.iter():
+        n = _ln(e.tag)
+        tags[n] = tags.get(n, 0) + 1
+    keys = ("GPFieldInfoEx", "Field", "DomainName", "SubtypeFieldName", "Subtype", "SubtypeFieldInfo", "CodedValue")
+    return "root <%s>, %d chars; %s" % (_ln(root.tag), len(xml_text), ", ".join("%s=%d" % (k, tags.get(k, 0)) for k in keys))
 
 
 def load(conn, owner, table, cols, cache_key=None, log=None):
@@ -269,28 +387,36 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
     if cache_key is not None and cache_key in _CACHE:
         return _CACHE[cache_key]
     diag = {"gdb_items": None, "found_by": None, "fields_with_domain": 0, "subtype_field": "", "subtypes": 0,
-            "domains_requested": 0, "domains_loaded": 0, "desc": 0, "valuemaps": 0, "error": ""}
+            "domains_requested": 0, "domains_loaded": 0, "desc": 0, "valuemaps": 0, "error": "", "trace": []}
     DIAG[label] = diag
+    trace = diag["trace"]
     try:
-        conn.fetchone("SELECT COUNT(*) FROM sde.gdb_items WHERE ROWNUM = 1")
+        r = conn.fetchone("SELECT COUNT(*) FROM sde.gdb_items")
         diag["gdb_items"] = True
+        trace.append("SDE.GDB_ITEMS readable, %s item(s) visible to this user" % (r[0] if r else "?"))
     except Exception as e:
         diag["gdb_items"] = False
-        diag["error"] = "SDE.GDB_ITEMS not readable: %s" % str(e).splitlines()[0][:160]
+        diag["error"] = "SDE.GDB_ITEMS not readable: %s" % _err(e)
         raise RuntimeError(diag["error"])
     fc_xml, how = find_feature_class(conn, owner, table, diag)
     diag["found_by"] = how
     result = []
     if not fc_xml:
         diag["error"] = ("feature class %s not found in SDE.GDB_ITEMS (searched NAME/PHYSICALNAME for %s, "
-                         "<database>.%s and %s)" % (label, label, label, table.upper()))
+                         "<database>.%s, %s and every item mentioning %s - see the details)"
+                         % (label, label, label, table.upper(), table.upper()))
         if diag.get("lookup_errors"):
             diag["error"] += "; failed lookups: " + " | ".join(diag["lookup_errors"])
         if log:
-            log("%s: no domain descriptions - %s" % (label, diag["error"]), "warning")
+            log("%s: no domain descriptions - %s\n  %s" % (label, diag["error"], "\n  ".join(trace)), "warning")
     else:
         inline = {}
+        diag["xml"] = xml_summary(fc_xml)
+        trace.append("feature class found by %s; XML read with %s; parser sees: %s"
+                     % (how, diag.get("xml_read"), diag["xml"]))
         field_dom, sub_field, subtypes, sub_dom = parse_feature_class(fc_xml, inline)
+        trace.append("parsed: %d field(s) with a domain %s; subtype field %s; %d subtype(s); %d per-subtype domain(s)"
+                     % (len(field_dom), sorted(field_dom.items())[:10], sub_field or "-", len(subtypes), len(sub_dom)))
         wanted = sorted(set(field_dom.values()) | set(sub_dom.values()))
         diag.update(fields_with_domain=len(field_dom), subtype_field=sub_field, subtypes=len(subtypes),
                     domains_requested=len(wanted))
@@ -303,24 +429,35 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
             try:
                 rows = _fetch_xml(conn, "UPPER(i.name) IN (%s)" % inlist, binds, diag)
             except Exception as e:
-                diag["error"] = "domain items not readable: %s" % str(e)[:160]
+                diag["error"] = "domain items not readable: %s" % _err(e)
+                trace.append(diag["error"])
                 rows = []
             by_upper = {n.upper(): n for n in chunk}
             for name, xml_text in rows:
                 try:
                     codes = parse_domain(xml_text)
-                except Exception:
+                except Exception as e:
                     codes = None
+                    trace.append("domain item %s: %s" % (name, _root_tag(xml_text)[1] or _err(e)))
                 if codes is not None:
                     domains[by_upper.get(str(name).upper(), name)] = codes
+                elif xml_text is not None and _root_tag(xml_text)[0]:
+                    trace.append("domain item %s is <%s>, not a coded-value domain - skipped"
+                                 % (name, _root_tag(xml_text)[0]))
         result = build(cols, field_dom, sub_field, subtypes, sub_dom, domains)
+        lost = [n for n in wanted if n not in domains]
+        if lost:
+            trace.append("domain(s) not found in SDE.GDB_ITEMS: %s" % ", ".join(lost[:20]))
+        no_col = sorted(set(field_dom) - set(c[0].upper() for c in cols))
+        if no_col:
+            trace.append("field(s) in the XML but not in the layer: %s" % ", ".join(no_col[:20]))
         diag.update(domains_loaded=sum(1 for n in wanted if n in domains), desc=len(result),
                     valuemaps=sum(1 for d in result if d.valuemap))
         if log:
             log("%s: domains - feature class found by %s; %d field(s) with domain, subtype field %s (%d subtypes); "
                 "%d/%d domain(s) read; %d description field(s), %d value map(s)"
                 % (label, how, len(field_dom), sub_field or "-", len(subtypes), diag["domains_loaded"], len(wanted),
-                   len(result), diag["valuemaps"]))
+                   len(result), diag["valuemaps"]) + "\n  " + "\n  ".join(trace))
     if cache_key is not None:
         _CACHE[cache_key] = result
     return result

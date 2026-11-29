@@ -218,6 +218,9 @@ def run(conn_uri, owner, table, geom, progress=None):
                 add(OK, "Domains", "%d description field(s) and %d value map(s); subtype field %s with %d subtypes; "
                     "%d domain(s) (feature class found by %s)"
                     % (len(res), d["valuemaps"], d["subtype_field"] or "-", d["subtypes"], d["domains_loaded"], d["found_by"]))
+            # every step of the lookup and parsing: where it found the class, or where it stopped
+            for line in d.get("trace", []):
+                add(INFO, "Domains (details)", line)
         except Exception as e:
             d = DOM.DIAG.get(label, {})
             if d.get("gdb_items") is False:

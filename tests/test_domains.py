@@ -71,10 +71,20 @@ def query(self, sql, params=None, arraysize=1000):
     if "FROM ALL_TAB_COLUMNS" in u and "ST_GEOMETRY'" not in u:
         r = _orig_query(self, sql, params, arraysize)
         return FakeRows([], list(r) + [("SUBTYPE", "NUMBER", 5, 0), ("LANDUSE", "NUMBER", 5, 0), ("ZONE", "NVARCHAR2", None, None)])
-    if "SDE.GDB_ITEMS" in u and "ROWNUM = 1" in u and "COUNT(*)" in u:
+    if "SDE.GDB_ITEMS" in u and "COUNT(*)" in u:
         if GDB_ITEMS_MISSING:
             raise RuntimeError("ORA-00942: table or view does not exist")
         return FakeRows(["C"], [(1,)])
+    if "SDE.GDB_ITEMS" in u and "ROWNUM <= 50" in u:                    # broad search (anything mentioning BLDG)
+        SQL_LOG.append(sql)
+        rows = []
+        if FC_FOUND_BY == "bare_other_owner":
+            rows = [("A.BLDG", FC_XML, None, None, "Feature Class"), ("B.BLDG", FC_XML, None, None, "Feature Class")]
+        elif FC_FOUND_BY == "path":                                       # only PATH names the table
+            rows = [("Buildings (alias)", FC_XML, None, "\DS\GIS.BLDG", "Feature Class"),
+                    ("GIS.BLDG_OLD", FC_XML, "GIS.BLDG_OLD", "\GIS.BLDG_OLD", "Feature Class"),
+                    ("BLDG_KIND", next(iter(DOMAINS.values())), None, None, "Coded Value Domain")]
+        return FakeRows([], rows)
     if "SDE.GDB_ITEMS" in u and ("PHYSICALNAME" in u or re.search(r"UPPER\(I\.NAME\) (=|LIKE) :(PN|T)\b", u)):
         SQL_LOG.append(sql)
         p = params or {}
@@ -83,11 +93,9 @@ def query(self, sql, params=None, arraysize=1000):
         v = p.get("pn") or p.get("t")
         how = "physical" if "PHYSICALNAME" in u else ("like" if "LIKE" in u else "name")
         stored = {"physical": ("physical", "GIS.BLDG"), "name": ("name", "GIS.BLDG"), "like": ("like", "%.GIS.BLDG"),
-                  "bare": ("name", "BLDG"), "bare_other_owner": ("like", "%.BLDG")}.get(FC_FOUND_BY)
+                  "bare": ("name", "BLDG")}.get(FC_FOUND_BY)
         hit = stored is not None and stored == (how, v)
         rows = [("DB1.GIS.BLDG" if how == "like" else v, FC_XML)] if hit else []
-        if hit and FC_FOUND_BY == "bare_other_owner":
-            rows.append(("OTHER.BLDG", FC_XML))                # same table name under another owner: ambiguous
         return FakeRows(["N", "D"], rows)
     if "SDE.GDB_ITEMS" in u and "UPPER(I.NAME) IN" in u:
         SQL_LOG.append(sql)
