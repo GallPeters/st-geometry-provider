@@ -67,7 +67,7 @@ B.set_overview(True)
 B.set_index_max_rows(0)
 LOG.clear()
 
-uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stevw='1' stdomains='1'"
+uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stevw='1' stdomains='1' stdesc='1'"
 lyr = QgsVectorLayer(uri, "BLDG", "stgeometry")
 QgsProject.instance().addMapLayer(lyr)                       # hook applies value maps here
 pts = QgsVectorLayer(uri + " stgeomas='point'", "BLDG (points)", "stgeometry")
@@ -84,7 +84,8 @@ check("value maps via project hook (layer 1): subtype + zone",
       ws(lyr, "SUBTYPE").type() == "ValueMap" and ws(lyr, "ZONE").type() == "ValueMap")
 check("value maps via project hook (layer 2, points)",
       ws(pts, "SUBTYPE").type() == "ValueMap" and ws(pts, "ZONE").type() == "ValueMap")
-check("no value map on subtype-dependent domain field", ws(lyr, "LANDUSE").type() != "ValueMap")
+check("subtype-dependent domain field: value map with every meaning", ws(lyr, "LANDUSE").type() == "ValueMap"
+      and any(" / " in list(m)[0] for m in ws(lyr, "LANDUSE").config()["map"]))
 
 by_id = {r["oid"]: r for r in EVW}
 feats = {f.id(): f for f in lyr.getFeatures()}

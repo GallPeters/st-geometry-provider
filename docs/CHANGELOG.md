@@ -22,6 +22,15 @@
 - **Domains always logged:** every layer logs what was found ("domains - feature class found by …; N description field(s), M value map(s)") or why nothing was found.
 - **Warning when an older version is still active:** after installing without restarting QGIS (or with a second copy installed), a message bar and the log say "restart QGIS".
 - New `tools/st_domains_check.py` (console check script) and tests: `test_selftest.py` (19 checks, healthy setup plus typical failures); an alternative XML layout in `test_domains.py`.
+- **Descriptions instead of codes (no extra fields by default):**
+  - the attribute table and forms show the description instead of the code (Value Map) for the subtype field and **every** coded field; a code whose meaning differs per subtype shows all meanings (`Res-1 / Com-1`);
+  - **Filter… / Query Builder** lists values as **`code - description`** (e.g. `11 - Buildings`) and a double click inserts **the code only** (`TYPE = 11`) - the plugin registers its own query builder for ST Geometry layers;
+  - QGIS's expression builder shows `description [code]` and inserts the code (QGIS's own format);
+  - the `<FIELD>_DESC` text fields are now optional (*Also add <FIELD>_DESC text fields*, off by default; `stdesc='1'` in the layer source).
+- **Versioned view: buildings never drawn in the sea:**
+  - edited shapes stored with **another SRID** than the layer (e.g. written by an SQL/ETL process) are converted with `sde.st_transform`; if that fails they are not drawn (and the log says so) instead of landing in another coordinate system;
+  - **every** shape converted by Esri is now checked against Esri's stored envelope too (before: only locally decoded shapes); one that disagrees is not drawn, counted and logged;
+  - *Run tests* checks where up to 300 **edited** features are drawn (the earlier check compared IDs in a small area only) and prints a short **EVW code** (`W=H N=52 S=… O=6:T P=0 X=0 G=1 B=1 R=999x6`, no private data).
 - **Review fixes (versioned view, domains):**
   - *Edited features* in the hybrid read are converted by Esri in the same query: never the local decoder (edit tables can be written by other clients), no per-row round trips to the server, and their `POINTS` blob is no longer transferred.
   - The unedited part uses two separate `NOT IN` subqueries (`A<n>`, `D<n>`) instead of one `NOT IN (… UNION ALL …)`, so Oracle always runs hash anti-joins rather than a possible per-row filter on large tables.

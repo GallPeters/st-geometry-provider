@@ -124,5 +124,59 @@ g = next(base.getFeatures(QgsFeatureRequest(good["oid"]))).geometry()
 good["points"], good["numpts"] = saved, 5
 check("corrupt blob in base table -> Esri conversion, correct place",
       abs(g.boundingBox().xMinimum() - good["minx"]) < 1e-9, g.boundingBox().toString(5))
+# ---- edited shapes written with ANOTHER SRID (e.g. by an SQL/ETL process): Esri returns them in the other
+# coordinate system -> far away ("in the sea") unless converted to the layer's SRID
+srid_ids = list(range(N + 100, N + 106))
+for i, oid in enumerate(srid_ids):
+    r0 = ROWS[i * 11 + 3]
+    x, y, sz = r0["minx"] + 0.0002, r0["miny"] + 0.0002, 0.00008
+    far = make(oid, x + 40.0, y - 20.0, sz)          # as stored: other SRID, other coordinates
+    far.update(srid=999, wkb_t=make(oid, x, y, sz)["wkb"], true_box=(x, y, x + sz, y + sz))
+    EVW.append(far)
+# an edited shape whose Esri WKB disagrees with Esri's own envelope (never trust it)
+bad_id = N + 200
+r0 = ROWS[50]
+badrow = make(bad_id, r0["minx"] + 0.0003, r0["miny"] + 0.0001, 0.00008)
+badrow["wkb"] = make(bad_id, r0["minx"] - 30.0, r0["miny"], 0.00008)["wkb"]
+EVW.append(badrow)
+CHANGED.update(srid_ids + [bad_id])
+B.set_overview(False)
+uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stevw='1'"
+for par in (1, 4):
+    B.set_parallel_degree(par)
+    LOG.clear()
+    P.BAD_SHAPES.clear()
+    l2 = QgsVectorLayer(uri, "evw2", "stgeometry")
+    fs = {f.id(): f for f in l2.getFeatures()}
+    ok_srid = all(o in fs and fs[o].hasGeometry()
+                  and abs(fs[o].geometry().boundingBox().xMinimum() - EVW[-7 + srid_ids.index(o)]["true_box"][0]) < 1e-9
+                  for o in srid_ids)
+    check("parallel %d: edited shapes with another SRID converted to the layer's (not in the sea)" % par,
+          ok_srid and any("another SRID" in l for l in LOG), "%s" % [l for l in LOG if "SRID" in l][:1])
+    check("parallel %d: shape not matching Esri's envelope is not drawn, and reported" % par,
+          bad_id in fs and not fs[bad_id].hasGeometry() and P.BAD_SHAPES.get("GIS.BLDG", 0) >= 1
+          and any("not drawn" in l for l in LOG))
+    check("parallel %d: every other feature still exact" % par,
+          len(fs) == len(EVW) and all(fs[o].hasGeometry() for o in fs if o != bad_id))
+TRANSFORM_FAILS[0] = True
+LOG.clear()
+B.set_parallel_degree(1)
+l3 = QgsVectorLayer(uri, "evw3", "stgeometry")
+fs = {f.id(): f for f in l3.getFeatures()}
+check("st_transform not available: other-SRID shapes are not drawn (never misplaced), others fine",
+      all(o in fs and not fs[o].hasGeometry() for o in srid_ids)
+      and all(fs[o].hasGeometry() for o in fs if o not in srid_ids and o != bad_id)
+      and any("NOT drawn" in l or "not drawn" in l for l in LOG), str([l for l in LOG if "SRID" in l][:1])[:200])
+TRANSFORM_FAILS[0] = False
+# Run tests: placement of EDITED features + the short EVW code
+import src.selftest as ST
+from qgis.core import QgsDataSourceUri
+out = ST.run(QgsDataSourceUri("stcfg='X'"), "GIS", "BLDG", "SHAPE")
+by = {c: (st, m) for st, c, m in out}
+code = by.get("EVW code", ("", ""))[1]
+check("Run tests: edited features checked, other-SRID converted, unusable shape reported",
+      by.get("Versioned view placement", ("",))[0] == "WARNING"
+      and "O=6:T" in code and "P=0" in code and "X=0" in code and "G=1" in code and "B=1" in code
+      and "R=999x6" in code, "%s | %s" % (by.get("Versioned view placement"), code))
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

@@ -27,6 +27,11 @@ class StGeometryPlugin(object):
     def initGui(self):  # noqa: N802
         register_provider()
         valuemaps.connect_project()          # value maps for every ST Geometry layer added to a project
+        try:
+            from . import querybuilder
+            querybuilder.register()          # Filter...: values listed as "code - description"
+        except Exception as e:
+            C.log("query builder with descriptions not available: %s" % e, "info")
         from .provider import STALE, PLUGIN_VERSION
         if STALE[0]:
             try:
@@ -51,6 +56,11 @@ class StGeometryPlugin(object):
 
     def unload(self):
         valuemaps.disconnect_project()
+        try:
+            from . import querybuilder
+            querybuilder.unregister()
+        except Exception:
+            pass
         if self.action is None:
             return
         try:

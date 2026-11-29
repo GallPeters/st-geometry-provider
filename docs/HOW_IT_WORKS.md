@@ -252,6 +252,8 @@ Credentials come from the QGIS connection or authentication config. If none are 
 | **Never edited** (OBJECTID in neither delta table `A<n>` nor `D<n>`) | the **base table**, with the ST index, parallel strips and the local decoder | Without any edit, the base row *is* the DEFAULT row |
 | **Edited** (OBJECTID in `A<n>` or `D<n>`) | **`<TABLE>_EVW`**, shapes converted by Esri (`sde.st_asbinary`) in the same query | Esri's view decides their DEFAULT state (updated, inserted or deleted); edit tables may be written by other clients, so their shapes never go through the local decoder |
 
+Edited shapes stored with another SRID than the layer (e.g. written by an SQL/ETL process) are converted with `sde.st_transform`, or not drawn if that fails; every Esri-converted shape must also match Esri's stored envelope - a building is never drawn in the wrong place.
+
 `<n>` is the feature class's registration id in `SDE.TABLE_REGISTRY`; the match is always on its registered row id column (the one `D<n>.SDE_DELETES_ROW_ID` refers to), even when the layer uses another key. The unedited part uses two separate `NOT IN` subqueries (one per delta table), which Oracle runs as hash anti-joins on every version. The edited set is re-read on every map read, so edits show up as soon as they're saved. Unless edits are never compressed, the edited share is small, and the read costs about the same as a plain table read.
 
 The log shows `versioned view read as hybrid …` when the layer loads, and the timing log shows `evw=hybrid`. If the delta tables aren't visible to your user, the plugin reads `_EVW` directly (slower, same result).
@@ -550,6 +552,8 @@ The description fields behave like any other field: attribute table, identify, l
 Applied automatically to **every** ST Geometry layer with descriptions that enters a project: added from the dialog, the Browser, a script, or a reloaded project. Widgets you've changed yourself are kept.
 
 Raw fields whose domain is **the same for every subtype**, and the subtype field itself, also get a QGIS **Value Map** widget, so the attribute table and forms show descriptions instead of codes. Fields whose domain **differs between subtypes** don't get one: QGIS gives a field only one value list, so a value map there would be wrong for some features. Their `_DESC` field is exact.
+
+**What you see:** the attribute table and forms show the description instead of the code (Value Map); *Filter… / Query Builder* lists values as `code - description` and inserts the code (`TYPE = 11`); the expression builder shows `description [code]`. Where a code means different things per subtype, all meanings are shown (`Res-1 / Com-1`); tick *Also add <FIELD>_DESC text fields* for the exact per-feature description.
 
 The raw values are never changed. If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
 

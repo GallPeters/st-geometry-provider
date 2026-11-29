@@ -132,13 +132,19 @@ class AddLayerDialog(QDialog):
         self.chk_ext = QCheckBox("Compute exact data extent when adding (one-time scan; enables the fast plan for zoomed-out views)")
         self.chk_ext.setChecked(True)
         grid.addWidget(self.chk_ext, 3, 0, 1, 4)
-        self.chk_dom = QCheckBox("Domain / subtype descriptions (adds <FIELD>_DESC fields; value maps where unambiguous)")
+        self.chk_dom = QCheckBox("Domain / subtype descriptions instead of codes")
         self.chk_dom.setChecked(True)
-        self.chk_dom.setToolTip("Reads the Esri coded-value domains and subtypes from SDE.GDB_ITEMS. Each field with a "
-                                "domain gets a <FIELD>_DESC field (per-subtype domains handled exactly). Raw fields "
-                                "whose domain is the same for every subtype, and the subtype field, also show their "
-                                "descriptions in the attribute table and forms (Value Map). Raw values are unchanged.")
-        grid.addWidget(self.chk_dom, 8, 0, 1, 4)
+        self.chk_dom.setToolTip("Reads the Esri coded-value domains and subtypes from SDE.GDB_ITEMS. The attribute table "
+                                "and forms show the description instead of the code (Value Map); the query builder "
+                                "lists values as 'code - description' and inserts the code; the expression builder "
+                                "shows 'description [code]'. Stored values and queries stay codes.")
+        grid.addWidget(self.chk_dom, 8, 0, 1, 2)
+        self.chk_desc = QCheckBox("Also add <FIELD>_DESC text fields")
+        self.chk_desc.setChecked(False)
+        self.chk_desc.setToolTip("Adds a text field with the description next to each coded field. Needed only where "
+                                 "the same code means different things per subtype and you need the exact "
+                                 "per-feature description (the table shows all meanings, e.g. 'Res-1 / Com-1').")
+        grid.addWidget(self.chk_desc, 8, 2, 1, 2)
         self.idx_max = QSpinBox()
         self.idx_max.setRange(0, 10000000)
         self.idx_max.setSingleStep(10000)
@@ -364,6 +370,7 @@ class AddLayerDialog(QDialog):
         self.chk_evw.setChecked(False)
         self.chk_ext.setChecked(True)
         self.chk_dom.setChecked(True)
+        self.chk_desc.setChecked(False)
         self.gtype.setCurrentIndex(0)
         self.status.setText("Fastest settings applied (re-add layers that were added with other options).")
 
@@ -438,6 +445,8 @@ class AddLayerDialog(QDialog):
             u.setParam("stcalcext", "1")
         if self.chk_dom.isChecked():
             u.setParam("stdomains", "1")
+            if self.chk_desc.isChecked():
+                u.setParam("stdesc", "1")
         ga = self.geom_as.currentData()
         if ga:
             u.setParam("stgeomas", ga)

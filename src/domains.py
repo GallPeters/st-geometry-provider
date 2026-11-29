@@ -285,13 +285,25 @@ def parse_domain(xml_text):
 
 
 class DescField(object):
-    """One output field '<FIELD>_DESC' computed from a raw column (+ the subtype column)."""
-    __slots__ = ("name", "src", "sub", "fn", "values", "valuemap")
+    """Domain/subtype descriptions of one raw column: its value map (descriptions shown instead of
+    codes), the code -> descriptions lookup (query builder "code - description"), and optionally an
+    output field '<FIELD>_DESC' computed from the raw column (+ the subtype column)."""
+    __slots__ = ("name", "src", "sub", "fn", "values", "valuemap", "codes", "numeric", "exact")
 
-    def __init__(self, name, src, sub, fn, values, valuemap):
+    def __init__(self, name, src, sub, fn, values, valuemap, codes=None, numeric=False, exact=True):
         self.name, self.src, self.sub, self.fn = name, src, sub, fn
         self.values = values          # every description this field can show (for unique values)
-        self.valuemap = valuemap      # [(description, code)] when unambiguous (same for all subtypes), else None
+        self.valuemap = valuemap      # [(description, code)]; meanings joined with " / " when they differ per subtype
+        self.codes = codes or {}      # normalized code -> [description, ...]
+        self.numeric = numeric        # codes are numbers
+        self.exact = exact            # one meaning per code for every subtype
+
+    def describe(self, v):
+        """'description' (or 'a / b' when it differs per subtype) of a raw code, or None."""
+        if v is None:
+            return None
+        ds = self.codes.get(v if v.__class__ is int else norm(v, self.numeric))
+        return " / ".join(ds) if ds else None
 
 
 def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
@@ -324,7 +336,8 @@ def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
             return g(v if v.__class__ is int else norm(v, nm))
 
         vm = [(n, norm(c, sub_numeric)) for c, n in subtypes.items()]
-        out.append(DescField(out_name(cols[sub_idx][0]), sub_idx, None, sfn, sorted(set(smap.values())), vm))
+        out.append(DescField(out_name(cols[sub_idx][0]), sub_idx, None, sfn, sorted(set(smap.values())), vm,
+                             {k: [n] for k, n in smap.items() if n}, sub_numeric, True))
 
     for i, (name, kind) in enumerate(cols):
         F = name.upper()
@@ -361,12 +374,17 @@ def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
             def fn(v, s, g=dget, nm=numeric):
                 return None if v is None else g(v if v.__class__ is int else norm(v, nm))
             sub = None
-        if varying:
-            vm = None                                   # differs per subtype: only the _DESC field is exact
-        else:
-            src_map = default or next(iter(per_sub.values()))
-            vm = [(d, c) for c, d in src_map.items()]
-        out.append(DescField(out_name(name), i, sub, fn, sorted(values), vm))
+        # every description each code can have (default domain first, then per subtype in code order)
+        codes = {}
+        for m in [default] + [per_sub[k] for k in sorted(per_sub, key=lambda x: (str(type(x)), x))]:
+            for c, d in m.items():
+                lst = codes.setdefault(c, [])
+                if d and d not in lst:
+                    lst.append(d)
+        # value map (descriptions shown instead of codes): when the meaning differs per subtype, all
+        # meanings joined ("Res-1 / Com-1"); the exact per-feature description is the _DESC field (option)
+        vm = [(" / ".join(ds), c) for c, ds in codes.items() if ds]
+        out.append(DescField(out_name(name), i, sub, fn, sorted(values), vm, codes, numeric, not varying))
     return out
 
 

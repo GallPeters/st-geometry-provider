@@ -103,6 +103,7 @@ for oid in range(1, N + 1):
                      area=abs(g.area()), points=blob(pts, [5.0] * len(pts)), wkb=bytes(gr.asWkb())))
 EVW_ROWS = ROWS          # tests of versioned data replace these (see test_evw.py)
 CHANGED = set()
+TRANSFORM_FAILS = [False]   # simulate sde.st_transform not working
 EXT = (min(r["minx"] for r in ROWS), min(r["miny"] for r in ROWS), max(r["maxx"] for r in ROWS), max(r["maxy"] for r in ROWS))
 SQL_LOG = []
 
@@ -218,6 +219,9 @@ class FakeConn(B._ConnBase):
         return self._v(other.strip(), r) if other else None
 
     def _cond(self, cond, r):
+        m = re.search(r"\.srid = (\d+)", cond)
+        if m and "maxx - " not in cond:
+            return r.get("srid", 123456) == int(m.group(1))
         if "maxx - " in cond:
             tol = float(re.search(r"< ([0-9.eE+-]+)", cond).group(1))
             return r["maxx"] - r["minx"] < tol and r["maxy"] - r["miny"] < tol
@@ -238,6 +242,12 @@ class FakeConn(B._ConnBase):
             return None
         if cu.startswith("CASE WHEN"):
             return self._case(c, r)
+        if cu.endswith(".SRID"):
+            return r.get("srid", 123456)
+        if "ST_TRANSFORM" in cu:
+            if TRANSFORM_FAILS[0]:
+                raise RuntimeError("ORA-20000: st_transform failed")
+            return r.get("wkb_t", r["wkb"])
         if "ST_ASBINARY" in cu:
             return r["wkb"]
         for k in ("entity", "numpts", "area", "points", "minx", "miny", "maxx", "maxy"):
@@ -253,6 +263,9 @@ class FakeConn(B._ConnBase):
             rows = [r for r in rows if r["oid"] not in CHANGED]
         elif '"OBJECTID" IN (SELECT' in s:
             rows = [r for r in rows if r["oid"] in CHANGED]
+        m = re.search(r"\.srid <> (\d+)", s)
+        if m:
+            rows = [r for r in rows if r.get("srid", 123456) != int(m.group(1))]
         m = re.search(r"st_envintersects\(t\.\"SHAPE\", :(\w+), :(\w+), :(\w+), :(\w+)\)", s)
         if m:
             x1, y1, x2, y2 = (p[g] for g in m.groups())

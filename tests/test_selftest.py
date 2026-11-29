@@ -52,7 +52,7 @@ for name in ("Plugin", "Connection", "Table", "Geometry decoding", "Esri ST func
              "Parallel sessions", "Versioned view", "Domains", "Rendering"):
     check("check present and OK: %s" % name, by.get(name, ("?",))[0] == "OK", by.get(name, ("missing", ""))[1][:70])
 check("versioned view reported as hybrid and identical", "hybrid read active and identical" in by["Versioned view"][1])
-check("domains: counts reported", "3 description field(s) and 2 value map(s)" in by["Domains"][1], by["Domains"][1][:90])
+check("domains: counts reported", "3 coded field(s) shown as descriptions (3 value map(s))" in by["Domains"][1], by["Domains"][1][:90])
 code = by.get("Domains code", ("", ""))[1]
 check("Domains code: one short line, no private names", code.startswith("V") and "L=3 F=2 S=3 K=4/4" in code
       and not any(w in code.upper() for w in ("BLDG", "GIS", "LANDUSE", "ZONE", "RESIDENTIAL")) and len(code) < 200, code)

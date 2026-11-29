@@ -202,6 +202,10 @@ def run(conn_uri, owner, table, geom, progress=None):
                             "read directly through %s_EVW (slower): %s" % (table, how or "hybrid not available"))
                 except Exception as e:
                     add(PROBLEM, "Versioned view", "reading %s_EVW failed: %s" % (table, explain(e)))
+                try:
+                    _evw_placement(add, conn, ev, owner, table, geom, label, how.startswith("hybrid ("))
+                except Exception as e:
+                    add(PROBLEM, "Versioned view placement", "check failed: %s" % explain(e))
         # ---- 10. domains / subtypes
         try:
             DOM._CACHE.clear()
@@ -215,8 +219,8 @@ def run(conn_uri, owner, table, geom, progress=None):
                 add(WARN, "Domains", "%d of %d domains could not be read (%d description fields, %d value maps)"
                     % (d["domains_requested"] - d["domains_loaded"], d["domains_requested"], len(res), d["valuemaps"]))
             else:
-                add(OK, "Domains", "%d description field(s) and %d value map(s); subtype field %s with %d subtypes; "
-                    "%d domain(s) (feature class found by %s)"
+                add(OK, "Domains", "%d coded field(s) shown as descriptions (%d value map(s)); subtype field %s with "
+                    "%d subtypes; %d domain(s) (feature class found by %s)"
                     % (len(res), d["valuemaps"], d["subtype_field"] or "-", d["subtypes"], d["domains_loaded"], d["found_by"]))
             # every step of the lookup and parsing: where it found the class, or where it stopped
             for line in d.get("trace", []):
@@ -266,6 +270,72 @@ def run(conn_uri, owner, table, geom, progress=None):
     finally:
         conn.close()
     return R
+
+
+def _evw_placement(add, conn, ev, owner, table, geom, label, hybrid):
+    """Where are EDITED features drawn? (the test area rarely contains them). Compares up to 300 edited
+    features with Esri's envelope and SRID, and prints the short 'EVW code' (no private data):
+      W=H hybrid / D direct   N edited features checked   S layer SRID
+      O=<count>:<T converted | N not drawn> edited shapes with another SRID (R= those SRIDs)
+      P misplaced (drawn away from Esri's envelope)   X drawn outside the layer extent
+      G without geometry   B not drawn because Esri's shape and envelope disagree"""
+    from . import provider as P
+    g = 't."%s"' % geom
+    evw = '"%s"."%s_EVW"' % (owner, table)
+    key = QgsDataSourceUri(ev.dataProvider().dataSourceUri()).keyColumn()
+    r = conn.fetchone("SELECT registration_id, rowid_column FROM sde.table_registry WHERE owner = :o AND table_name = :t",
+                      {"o": owner, "t": table})
+    if not r or r[0] is None:
+        add(INFO, "Versioned view placement", "table not in SDE.TABLE_REGISTRY - edited features not checked")
+        return
+    rid = r[1] if len(r) > 1 and r[1] else key
+    ids = [int(x[0]) for x in conn.fetchall(
+        'SELECT t."%s" FROM %s t WHERE t."%s" IN (SELECT "%s" FROM "%s"."A%d") FETCH FIRST 300 ROWS ONLY'
+        % (key, evw, rid, rid, owner, int(r[0])))]
+    S, n_other, conv = P.EVW_INFO.get(label + "#srid", (None, 0, False))
+    if not ids:
+        add(INFO, "Versioned view placement", "no edited features in %s_EVW - nothing to check" % table)
+        add(INFO, "EVW code", "W=%s N=0 S=%s" % ("H" if hybrid else "D", S))
+        return
+    esri = {}
+    for row in conn.fetchall('SELECT t."%s", %s.minx, %s.miny, %s.maxx, %s.maxy, %s.srid FROM %s t WHERE t."%s" IN (%s)'
+                             % (key, g, g, g, g, g, evw, key, ",".join(str(i) for i in ids))):
+        esri[int(row[0])] = row[1:]
+    P.BAD_SHAPES.pop(label, None)
+    feats = {f.id(): f for f in ev.getFeatures(QgsFeatureRequest().setFilterFids(ids))}
+    ext = ev.extent()
+    ext.scale(1.5)
+    mis = out = nogeom = 0
+    other = {}
+    for i in ids:
+        f, e = feats.get(i), esri.get(i)
+        if f is None or e is None:
+            continue
+        if not f.hasGeometry():
+            nogeom += 1
+            continue
+        b = f.geometry().boundingBox()
+        if not ext.isEmpty() and not ext.intersects(b):
+            out += 1
+        if e[4] is not None and S is not None and int(e[4]) != int(S):
+            other[int(e[4])] = other.get(int(e[4]), 0) + 1
+        elif e[0] is not None and abs(b.xMinimum() - float(e[0])) > 1e-6 * max(1.0, abs(float(e[0]))):
+            mis += 1
+    bad = P.BAD_SHAPES.get(label, 0)
+    code = "W=%s N=%d S=%s O=%d:%s P=%d X=%d G=%d B=%d" % (
+        "H" if hybrid else "D", len(ids), S, sum(other.values()), "T" if conv else "N", mis, out, nogeom, bad)
+    if other:
+        code += " R=" + ",".join("%dx%d" % kv for kv in sorted(other.items()))
+    if mis or out:
+        add(PROBLEM, "Versioned view placement", "%d of %d edited features are drawn in the wrong place - "
+            "type the EVW code line" % (mis + out, len(ids)))
+    elif nogeom:
+        add(WARN, "Versioned view placement", "%d of %d edited features are drawn correctly; %d not drawn "
+            "(no usable shape - see the log) - type the EVW code line" % (len(ids) - nogeom, len(ids), nogeom))
+    else:
+        add(OK, "Versioned view placement", "%d edited features all drawn where Esri says%s" % (
+            len(ids), (" (%d converted from another SRID)" % sum(other.values())) if other else ""))
+    add(INFO, "EVW code", code)
 
 
 def _cols_of(lyr):

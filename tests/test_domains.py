@@ -132,7 +132,7 @@ def check(n, c, i=""):
 P.register_provider()
 B.set_parallel_degree(1)
 B.set_overview(False)
-uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stdomains='1'"
+uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stdomains='1' stdesc='1'"
 lyr = QgsVectorLayer(uri, "dom", "stgeometry")
 names = [f.name() for f in lyr.fields()]
 check("description fields added, raw fields kept", lyr.isValid() and names[-3:] == ["SUBTYPE_DESC", "LANDUSE_DESC", "ZONE_DESC"]
@@ -182,7 +182,11 @@ check("value map on the subtype field", ws["SUBTYPE"].type() == "ValueMap"
       and {"Commercial": 2} in ws["SUBTYPE"].config()["map"], str(ws["SUBTYPE"].config())[:80])
 check("value map on a field with one domain for all subtypes", ws["ZONE"].type() == "ValueMap"
       and {"Zone B": "B"} in ws["ZONE"].config()["map"])
-check("no value map where the domain differs per subtype (only _DESC is exact)", ws["LANDUSE"].type() != "ValueMap")
+check("domain differing per subtype: value map shows every meaning ('Gen-1 / Res-1 / Com-1')",
+      ws["LANDUSE"].type() == "ValueMap" and {"Gen-1 / Res-1 / Com-1": 1} in ws["LANDUSE"].config()["map"],
+      str(ws["LANDUSE"].config())[:120])
+check("dialog default: descriptions instead of codes, no extra _DESC fields",
+      not any(f.name().endswith("_DESC") for f in lay.fields()))
 check("layer without the option has no description fields",
       not any(n.endswith("_DESC") for n in [f.name() for f in QgsVectorLayer(uri.replace(" stdomains='1'", ""), "x", "stgeometry").fields()]))
 from src.valuemaps import apply_value_maps
@@ -194,8 +198,8 @@ check("layer without the option gets no value maps (same table loaded with it)",
 only1 = DOMMOD.build([("SUBTYPE", "int"), ("LANDUSE", "int")], {}, "SUBTYPE", {"1": "A", "2": "B"},
                      {("1", "LANDUSE"): "LU_R"}, {"LU_R": {"0": "Res-0"}})
 lu1 = [d for d in only1 if d.name == "LANDUSE_DESC"][0]
-check("domain on some subtypes only -> _DESC exact, no field-wide value map",
-      lu1.valuemap is None and lu1.fn(0, 1) == "Res-0" and lu1.fn(0, 2) is None)
+check("domain on some subtypes only -> _DESC exact, value map marked not exact",
+      not lu1.exact and lu1.valuemap == [("Res-0", 0)] and lu1.fn(0, 1) == "Res-0" and lu1.fn(0, 2) is None)
 # tolerant parser: alternative layout - <Field> elements, DomainName nested in <Domain>, coded values inline
 from src import domains as DOMMOD
 ALT = ('<?xml version="1.0"?><esri:DEFeatureClassInfo xmlns:esri="http://www.esri.com/schemas/ArcGIS/10.1" '
@@ -312,6 +316,45 @@ for mapped, packed in ((True, True), (False, False)):
 ARC["on"] = False
 DOMMOD._CACHE.clear()
 DOMMOD._EXPR_OK[0] = None
+# ---- query builder (Filter...): values listed as "code - description", a double click inserts the code
+from src import querybuilder as QB
+from qgis.gui import QgsGui
+from qgis.PyQt.QtWidgets import QListView, QPushButton
+QB.register()
+qlay = QgsVectorLayer(uri.replace(" stdesc='1'", ""), "qb", "stgeometry")
+dlg = QgsGui.subsetStringEditorProviderRegistry().createDialog(qlay)
+views = {w.objectName(): w for w in dlg.findChildren(QListView)}
+fv, vv = views["lstFields"], views["lstValues"]
+btn_all = next(b for b in dlg.findChildren(QPushButton) if b.objectName() == "btnGetAllValues")
+
+
+def qb_values(field):
+    m = fv.model()
+    row = next(r for r in range(m.rowCount()) if m.index(r, 0).data() == field)
+    fv.setCurrentIndex(m.index(row, 0))
+    fv.clicked.emit(m.index(row, 0))
+    btn_all.click()
+    vm = vv.model()
+    return [vm.index(i, 0).data() for i in range(vm.rowCount())], vm
+
+
+def qb_insert(vm, start):
+    i = next(i for i in range(vm.rowCount()) if str(vm.index(i, 0).data()).startswith(start))
+    before = dlg.sql()
+    vv.doubleClicked.emit(vm.index(i, 0))
+    return dlg.sql()[len(before):]
+
+
+vals, vm = qb_values("SUBTYPE")
+check("query builder: subtype values as 'code - description'", "2 - Commercial" in vals and "1 - Residential" in vals, str(vals))
+check("query builder: double click inserts the code only", qb_insert(vm, "2 - ").strip() == "2", repr(dlg.sql()))
+vals, vm = qb_values("ZONE")
+check("query builder: text codes too ('A - Zone A' inserts 'A')", "A - Zone A" in vals and qb_insert(vm, "A - ").strip() == "'A'",
+      "%s %r" % (vals, dlg.sql()))
+vals, vm = qb_values("LANDUSE")
+check("query builder: code with a meaning per subtype lists them all", "1 - Gen-1 / Res-1 / Com-1" in vals, str(vals))
+vals, vm = qb_values("NAME")
+check("query builder: fields without a domain unchanged", vals and not any(" - " in str(v) for v in vals[:5]), str(vals[:3]))
 try:
     DOMMOD.parse_xml(FC_XML[:900])
     msg = ""
