@@ -1,0 +1,102 @@
+"""'Run tests' (self-test): a healthy setup reports only OK/INFO, and each typical failure gets a clear message."""
+import os
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+src = open(os.path.join(HERE, "test_integration.py"), encoding="utf-8").read()
+src = src.replace("app = QgsApplication([], False)", "app = QgsApplication([], True)")
+exec(src.split("# ------------------------------------------------------------------ tests")[0])
+
+
+def section(fname):
+    t = open(os.path.join(HERE, fname), encoding="utf-8").read()
+    t = t[t.index("exec(src.split("):]
+    t = t[t.index("\n") + 1:]
+    return t[:t.index("res = []")]
+
+
+exec(section("test_domains.py"))
+exec(section("test_evw.py"))
+for o, r in edited.items():
+    r.update(subtype=2, landuse=1, zone="B")
+
+from qgis.core import QgsDataSourceUri
+from src import selftest as ST
+
+res = []
+
+
+def check(n, c, i=""):
+    res.append(c)
+    print("%-64s %s %s" % (n, "PASS" if c else "FAIL", i))
+
+
+P.register_provider()
+B.set_overview(True)
+B.set_parallel_degree(4)
+conn_uri = QgsDataSourceUri()
+conn_uri.setParam("stcfg", "X")
+
+
+def run():
+    out = ST.run(conn_uri, "GIS", "BLDG", "SHAPE")
+    return out, {c: (st, m) for st, c, m in out}
+
+
+out, by = run()
+print("\n".join("    " + l for l in ST.report(out).splitlines()))
+check("healthy setup: no PROBLEM / WARNING", ST.report(out).startswith("ALL CHECKS PASSED"))
+for name in ("Plugin", "Connection", "Table", "Geometry decoding", "Esri ST functions", "Reading",
+             "Parallel sessions", "Versioned view", "Domains", "Rendering"):
+    check("check present and OK: %s" % name, by.get(name, ("?",))[0] == "OK", by.get(name, ("missing", ""))[1][:70])
+check("versioned view reported as hybrid and identical", "hybrid read active and identical" in by["Versioned view"][1])
+check("domains: counts reported", "3 description field(s) and 2 value map(s)" in by["Domains"][1], by["Domains"][1][:90])
+
+# ---- typical failures, each with a clear message
+GDB_ITEMS_MISSING = True
+globals()["GDB_ITEMS_MISSING"] = True
+out, by = run()
+check("no SDE.GDB_ITEMS -> clear message with the fix", by["Domains"][0] == "PROBLEM"
+      and "GDB_ITEMS" in by["Domains"][1] and "GRANT SELECT" in by["Domains"][1], by["Domains"][1][:110])
+globals()["GDB_ITEMS_MISSING"] = False
+
+globals()["FC_FOUND_BY"] = "like"                 # stored as <database>.OWNER.TABLE
+out, by = run()
+check("feature class stored as DATABASE.OWNER.TABLE is still found", by["Domains"][0] == "OK"
+      and "<database>.OWNER.TABLE" in by["Domains"][1], by["Domains"][1][-60:])
+globals()["FC_FOUND_BY"] = "nowhere"
+out, by = run()
+check("feature class missing in GDB_ITEMS -> clear message", by["Domains"][0] == "PROBLEM"
+      and "not found in SDE.GDB_ITEMS" in by["Domains"][1])
+globals()["FC_FOUND_BY"] = "physical"
+
+P.STALE[0] = True
+out, by = run()
+check("older copy still active -> 'restart QGIS'", by["Plugin"][0] == "PROBLEM" and "restart QGIS" in by["Plugin"][1])
+P.STALE[0] = False
+
+_q = FakeConn.query
+
+
+def no_delta(self, sql, params=None, arraysize=1000):
+    if "TABLE_NAME IN" in " ".join(sql.split()).upper():
+        return FakeRows(["TABLE_NAME"], [])
+    return _q(self, sql, params, arraysize)
+
+
+FakeConn.query = no_delta
+P.EVW_INFO.clear()
+out, by = run()
+check("edit tables not visible -> versioned view WARNING (slower, still correct)",
+      by["Versioned view"][0] == "WARNING" and "read directly" in by["Versioned view"][1], by["Versioned view"][1][:90])
+FakeConn.query = _q
+
+B.get_backend = lambda u: (_ for _ in ()).throw(RuntimeError("ORA-01017: invalid username/password; logon denied"))
+out, by = run()
+check("wrong password -> plain message", by["Connection"][0] == "PROBLEM" and "wrong user name or password" in by["Connection"][1],
+      by["Connection"][1])
+B.get_backend = lambda u: FAKE
+print("\n%d/%d passed" % (sum(res), len(res)))
+app.exitQgis()

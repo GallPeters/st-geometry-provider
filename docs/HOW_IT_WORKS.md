@@ -1,6 +1,6 @@
 # ST Geometry Provider for QGIS: what it does and how it works
 
-Version 1.5 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
+Version 1.6 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
 
 ---
 
@@ -552,3 +552,28 @@ Applied automatically to **every** ST Geometry layer with descriptions that ente
 Raw fields whose domain is **the same for every subtype**, and the subtype field itself, also get a QGIS **Value Map** widget, so the attribute table and forms show descriptions instead of codes. Fields whose domain **differs between subtypes** don't get one: QGIS gives a field only one value list, so a value map there would be wrong for some features. Their `_DESC` field is exact.
 
 The raw values are never changed. If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
+
+
+---
+
+## 23. Run tests (self-check on your database)
+
+Advanced settings → **Run tests** checks the selected table end to end and prints one line per check: **OK**, **INFO** (works, with a note), **WARNING** (works, but slower or incomplete) or **PROBLEM** (with the reason and what to do).
+
+| Check | What it verifies |
+|---|---|
+| Plugin | The installed version is the one QGIS is using. An older copy still loaded after an update → *restart QGIS*. Two copies installed → uninstall both, install once. |
+| Driver, numpy | python-oracledb (fast, parallel) and numpy (batch decoding) available |
+| Connection | Connects. Typical Oracle errors are explained: wrong password, unknown service, network, locked account… |
+| Table | The table opens as a layer (key column, fields) |
+| Geometry decoding | The local decoder is active, or why Esri converts on the server |
+| Esri ST functions | `sde.st_envintersects` works (Esri's extproc library is set up) |
+| Reading | Features read in a test area = Oracle's count, and every shape is where Esri's envelope says |
+| Parallel sessions | N sessions return exactly the same features as one session |
+| Versioned view | The fast hybrid read is active **and** returns exactly the same features as `<TABLE>_EVW`; otherwise why it reads `_EVW` directly |
+| Domains | `SDE.GDB_ITEMS` readable (if not: *GRANT SELECT ON SDE.GDB_ITEMS* for your user), feature class found and how, number of description fields, value maps and subtypes |
+| Rendering | A real QGIS render of the test area finishes without errors |
+
+The test area is a small square around the table's first feature, so the checks stay quick on large tables. The check is read-only. The full report is also written to *Log Messages → ST_Geometry*.
+
+**If a layer has no descriptions:** run the tests on that table. The *Domains* line names the cause. For a console check of an existing layer there's also `tools/st_domains_check.py`.

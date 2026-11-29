@@ -61,6 +61,8 @@ for r in ROWS:
     r["landuse"] = None if r["oid"] % 13 == 0 else r["oid"] % 4
     r["zone"] = "ABC"[r["oid"] % 3]
 
+GDB_ITEMS_MISSING = False      # simulate "no SDE.GDB_ITEMS / no privilege"
+FC_FOUND_BY = "physical"       # physical | name | like : how the feature class is stored in GDB_ITEMS
 _orig_query = FakeConn.query
 
 
@@ -69,12 +71,20 @@ def query(self, sql, params=None, arraysize=1000):
     if "FROM ALL_TAB_COLUMNS" in u and "ST_GEOMETRY'" not in u:
         r = _orig_query(self, sql, params, arraysize)
         return FakeRows([], list(r) + [("SUBTYPE", "NUMBER", 5, 0), ("LANDUSE", "NUMBER", 5, 0), ("ZONE", "NVARCHAR2", None, None)])
-    if "SDE.GDB_ITEMS" in u and "PHYSICALNAME" in u:
+    if "SDE.GDB_ITEMS" in u and "ROWNUM = 1" in u and "COUNT(*)" in u:
+        if GDB_ITEMS_MISSING:
+            raise RuntimeError("ORA-00942: table or view does not exist")
+        return FakeRows(["C"], [(1,)])
+    if "SDE.GDB_ITEMS" in u and ("PHYSICALNAME" in u or "UPPER(I.NAME) = :PN" in u or "UPPER(I.NAME) LIKE :PN" in u):
         SQL_LOG.append(sql)
-        return FakeRows(["D"], [(FC_XML,)] if (params or {}).get("pn") == "GIS.BLDG" else [])
-    if "SDE.GDB_ITEMS" in u and "I.NAME IN" in u:
+        pn = (params or {}).get("pn")
+        how = "physical" if "PHYSICALNAME" in u else ("like" if "LIKE" in u else "name")
+        hit = (FC_FOUND_BY == how) and pn in ("GIS.BLDG", "%.GIS.BLDG")
+        return FakeRows(["N", "D"], [("DB1.GIS.BLDG" if how == "like" else "GIS.BLDG", FC_XML)] if hit else [])
+    if "SDE.GDB_ITEMS" in u and "UPPER(I.NAME) IN" in u:
         SQL_LOG.append(sql)
-        return FakeRows(["N", "D"], [(n, DOMAINS[n]) for n in (params or {}).values() if n in DOMAINS])
+        wanted = set(v for v in (params or {}).values())
+        return FakeRows(["N", "D"], [(n, DOMAINS[n]) for n in DOMAINS if n.upper() in wanted])
     return _orig_query(self, sql, params, arraysize)
 
 
@@ -154,5 +164,30 @@ check("value map on a field with one domain for all subtypes", ws["ZONE"].type()
 check("no value map where the domain differs per subtype (only _DESC is exact)", ws["LANDUSE"].type() != "ValueMap")
 check("layer without the option has no description fields",
       not any(n.endswith("_DESC") for n in [f.name() for f in QgsVectorLayer(uri.replace(" stdomains='1'", ""), "x", "stgeometry").fields()]))
+# tolerant parser: alternative layout - <Field> elements, DomainName nested in <Domain>, coded values inline
+from src import domains as DOMMOD
+ALT = ('<?xml version="1.0"?><esri:DEFeatureClassInfo xmlns:esri="http://www.esri.com/schemas/ArcGIS/10.1" '
+       'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Fields><FieldArray>'
+       '<Field><Name>LANDUSE</Name><Type>esriFieldTypeSmallInteger</Type><Domain xsi:type="esri:CodedValueDomain">'
+       '<DomainName>LU_X</DomainName><CodedValues><CodedValue><Name>Gen-0</Name><Code>0</Code></CodedValue>'
+       '<CodedValue><Name>Gen-1</Name><Code>1</Code></CodedValue></CodedValues></Domain></Field>'
+       '<Field><Name>SUBTYPE</Name></Field></FieldArray></Fields>'
+       '<SubtypeFieldName>SUBTYPE</SubtypeFieldName><Subtypes>'
+       '<Subtype><SubtypeName>Residential</SubtypeName><SubtypeCode>1</SubtypeCode><FieldInfos>'
+       '<SubtypeFieldInfo><FieldName>LANDUSE</FieldName><Domain><DomainName>LU_R</DomainName><CodedValues>'
+       '<CodedValue><Name>Res-0</Name><Code>0</Code></CodedValue><CodedValue><Name>Res-1</Name><Code>1</Code></CodedValue>'
+       '</CodedValues></Domain></SubtypeFieldInfo></FieldInfos></Subtype>'
+       '<Subtype><SubtypeName>Commercial</SubtypeName><SubtypeCode>2</SubtypeCode></Subtype>'
+       '</Subtypes></esri:DEFeatureClassInfo>')
+inline = {}
+fd, sf, sts, sd = DOMMOD.parse_feature_class(ALT, inline)
+descs = DOMMOD.build([("SUBTYPE", "int"), ("LANDUSE", "int")], fd, sf, sts, sd, inline)
+lu = [d for d in descs if d.name == "LANDUSE_DESC"][0]
+check("alternative XML layout (Field / nested Domain / inline codes) parsed",
+      fd == {"LANDUSE": "LU_X"} and sf == "SUBTYPE" and sd == {("1", "LANDUSE"): "LU_R"} and set(inline) == {"LU_X", "LU_R"},
+      str((fd, sf, sd, sorted(inline))))
+check("alternative layout: per-subtype descriptions",
+      (lu.fn(1, 1), lu.fn(1, 2), lu.fn(0, 1.0), lu.fn(None, 1)) == ("Res-1", "Gen-1", "Res-0", None),
+      str((lu.fn(1, 1), lu.fn(1, 2), lu.fn(0, 1.0))))
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

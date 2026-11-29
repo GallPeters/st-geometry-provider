@@ -58,13 +58,37 @@ def norm(v, numeric):
     return str(v)
 
 
-def parse_feature_class(xml_text):
+def _first_desc_text(el, name):
+    for e in el.iter():
+        if e is not el and _ln(e.tag) == name:
+            return (e.text or "").strip()
+    return ""
+
+
+def _inline_codes(el):
+    """{code text: description} of coded values written inline under el (or None)."""
+    cvs = list(_iter(el, "CodedValue"))
+    if not cvs:
+        return None
+    return {_text(cv, "Code"): _text(cv, "Name") for cv in cvs}
+
+
+def parse_feature_class(xml_text, inline=None):
+    """Field default domains, subtype field, subtypes and per-subtype domains from a feature class XML.
+    Tolerant: fields as GPFieldInfoEx (10.x) or Field elements, DomainName directly or nested in a
+    Domain element; coded values written inline are collected into `inline` {domain name: codes}."""
     root = _xml(xml_text)
     field_dom = {}
-    for fi in _iter(root, "GPFieldInfoEx"):
-        n, d = _text(fi, "Name"), _text(fi, "DomainName")
-        if n and d:
+    holders = list(_iter(root, "GPFieldInfoEx")) + [f for f in _iter(root, "Field") if _text(f, "Name")]
+    for fi in holders:
+        n = _text(fi, "Name")
+        d = _text(fi, "DomainName") or _first_desc_text(fi, "DomainName")
+        if n and d and n.upper() not in field_dom:
             field_dom[n.upper()] = d
+            if inline is not None:
+                codes = _inline_codes(fi)
+                if codes:
+                    inline.setdefault(d, codes)
     sub_field = ""
     for e in _iter(root, "SubtypeFieldName"):
         sub_field = (e.text or "").strip().upper()
@@ -76,10 +100,23 @@ def parse_feature_class(xml_text):
             continue
         subtypes[code] = _text(st, "SubtypeName")
         for sfi in _iter(st, "SubtypeFieldInfo"):
-            fn, dn = _text(sfi, "FieldName"), _text(sfi, "DomainName")
+            fn = _text(sfi, "FieldName") or _text(sfi, "Name")
+            dn = _text(sfi, "DomainName") or _first_desc_text(sfi, "DomainName")
             if fn and dn:
                 sub_dom[(code, fn.upper())] = dn
+                if inline is not None:
+                    codes = _inline_codes(sfi)
+                    if codes:
+                        inline.setdefault(dn, codes)
     return field_dom, sub_field, subtypes, sub_dom
+
+
+def is_class_definition(xml_text):
+    try:
+        t = _ln(_xml(xml_text).tag)
+    except Exception:
+        return False
+    return t in ("DEFeatureClassInfo", "DETableInfo") or ("FeatureClass" in t or "TableInfo" in t)
 
 
 def parse_domain(xml_text):
@@ -173,51 +210,92 @@ def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
     return out
 
 
+DIAG = {}          # "OWNER.TABLE" -> what happened (used by Run tests and the log)
+
+_XML_EXPR = ("XMLSERIALIZE(CONTENT i.definition AS CLOB)", "i.definition.getClobVal()", "i.definition")
+
+
+def _fetch_xml(conn, where, binds, diag):
+    """[(name, xml)] for the GDB_ITEMS rows matching `where`, trying the ways the XML column can be read."""
+    last = None
+    for expr in _XML_EXPR:
+        try:
+            rows = conn.fetchall("SELECT i.name, %s FROM sde.gdb_items i WHERE %s" % (expr, where), binds)
+            diag["xml_read"] = expr
+            return [(n, x.read() if hasattr(x, "read") else x) for n, x in rows if x]
+        except Exception as e:
+            last = e
+    raise RuntimeError(str(last))
+
+
+def find_feature_class(conn, owner, table, diag):
+    """(xml, how found) of OWNER.TABLE in SDE.GDB_ITEMS."""
+    pn = ("%s.%s" % (owner, table)).upper()
+    tries = (("PHYSICALNAME = OWNER.TABLE", "UPPER(i.physicalname) = :pn", {"pn": pn}),
+             ("NAME = OWNER.TABLE", "UPPER(i.name) = :pn", {"pn": pn}),
+             ("NAME = <database>.OWNER.TABLE", "UPPER(i.name) LIKE :pn", {"pn": "%." + pn}))
+    for how, where, binds in tries:
+        for name, xml_text in _fetch_xml(conn, where, binds, diag):
+            if is_class_definition(xml_text):
+                return xml_text, how
+    return None, None
+
+
 def load(conn, owner, table, cols, cache_key=None, log=None):
-    """Read and build the description fields of OWNER.TABLE. [] when the table has none."""
+    """Read and build the description fields of OWNER.TABLE ([] when it has none). Fills DIAG."""
+    label = ("%s.%s" % (owner, table)).upper()
     if cache_key is not None and cache_key in _CACHE:
         return _CACHE[cache_key]
-    pn = ("%s.%s" % (owner, table)).upper()
-    fc_xml = None
-    for sql in ("SELECT XMLSERIALIZE(CONTENT i.definition AS CLOB) FROM sde.gdb_items i WHERE UPPER(i.physicalname) = :pn",
-                "SELECT i.definition FROM sde.gdb_items i WHERE UPPER(i.physicalname) = :pn"):
-        try:
-            r = conn.fetchone(sql, {"pn": pn})
-            fc_xml = r[0] if r else None
-            break
-        except Exception as e:
-            err = e
-    else:
-        raise RuntimeError("SDE.GDB_ITEMS not readable: %s" % err)
+    diag = {"gdb_items": None, "found_by": None, "fields_with_domain": 0, "subtype_field": "", "subtypes": 0,
+            "domains_requested": 0, "domains_loaded": 0, "desc": 0, "valuemaps": 0, "error": ""}
+    DIAG[label] = diag
+    try:
+        conn.fetchone("SELECT COUNT(*) FROM sde.gdb_items WHERE ROWNUM = 1")
+        diag["gdb_items"] = True
+    except Exception as e:
+        diag["gdb_items"] = False
+        diag["error"] = "SDE.GDB_ITEMS not readable: %s" % str(e).splitlines()[0][:160]
+        raise RuntimeError(diag["error"])
+    fc_xml, how = find_feature_class(conn, owner, table, diag)
+    diag["found_by"] = how
+    result = []
     if not fc_xml:
-        result = []
+        diag["error"] = "feature class %s not found in SDE.GDB_ITEMS (by PHYSICALNAME or NAME)" % label
+        if log:
+            log("%s: no domain descriptions - %s" % (label, diag["error"]), "warning")
     else:
-        field_dom, sub_field, subtypes, sub_dom = parse_feature_class(fc_xml)
+        inline = {}
+        field_dom, sub_field, subtypes, sub_dom = parse_feature_class(fc_xml, inline)
         wanted = sorted(set(field_dom.values()) | set(sub_dom.values()))
-        domains = {}
-        for k in range(0, len(wanted), 500):
-            chunk = wanted[k:k + 500]
-            binds = {"d%d" % j: n for j, n in enumerate(chunk)}
+        diag.update(fields_with_domain=len(field_dom), subtype_field=sub_field, subtypes=len(subtypes),
+                    domains_requested=len(wanted))
+        domains = dict(inline)
+        missing = [n for n in wanted if n not in domains]
+        for k in range(0, len(missing), 500):
+            chunk = missing[k:k + 500]
+            binds = {"d%d" % j: n.upper() for j, n in enumerate(chunk)}
             inlist = ", ".join(":d%d" % j for j in range(len(chunk)))
-            rows = None
-            for sql in ("SELECT i.name, XMLSERIALIZE(CONTENT i.definition AS CLOB) FROM sde.gdb_items i WHERE i.name IN (%s)",
-                        "SELECT i.name, i.definition FROM sde.gdb_items i WHERE i.name IN (%s)"):
-                try:
-                    rows = conn.fetchall(sql % inlist, binds)
-                    break
-                except Exception:
-                    continue
-            for name, xml_text in rows or []:
+            try:
+                rows = _fetch_xml(conn, "UPPER(i.name) IN (%s)" % inlist, binds, diag)
+            except Exception as e:
+                diag["error"] = "domain items not readable: %s" % str(e)[:160]
+                rows = []
+            by_upper = {n.upper(): n for n in chunk}
+            for name, xml_text in rows:
                 try:
                     codes = parse_domain(xml_text)
                 except Exception:
                     codes = None
                 if codes is not None:
-                    domains[name] = codes
+                    domains[by_upper.get(str(name).upper(), name)] = codes
         result = build(cols, field_dom, sub_field, subtypes, sub_dom, domains)
+        diag.update(domains_loaded=sum(1 for n in wanted if n in domains), desc=len(result),
+                    valuemaps=sum(1 for d in result if d.valuemap))
         if log:
-            log("%s.%s: %d description field(s) from %d coded-value domain(s); subtype field %s (%d subtypes)"
-                % (owner, table, len(result), len(domains), sub_field or "-", len(subtypes)))
+            log("%s: domains - feature class found by %s; %d field(s) with domain, subtype field %s (%d subtypes); "
+                "%d/%d domain(s) read; %d description field(s), %d value map(s)"
+                % (label, how, len(field_dom), sub_field or "-", len(subtypes), diag["domains_loaded"], len(wanted),
+                   len(result), diag["valuemaps"]))
     if cache_key is not None:
         _CACHE[cache_key] = result
     return result

@@ -224,12 +224,17 @@ class AddLayerDialog(QDialog):
         self.btn_tune = QPushButton("Tune on current map view")
         self.btn_tune.setToolTip("Renders the current map view with the first selected table using each combination "
                                  "of parallel sessions (1/4/8) and fast overview (off/on), and applies the fastest.")
+        self.btn_test = QPushButton("Run tests")
+        self.btn_test.setToolTip("Checks the first selected table end to end on the database (connection, decoder, "
+                                 "Esri functions, parallel sessions, versioned view, domains, rendering) and explains "
+                                 "any problem in one sentence.")
         self.btn_fast = QPushButton("Fastest settings")
         self.btn_fast.setToolTip("Apply the fastest load/render configuration to every option in this dialog")
         self.btn_diag = QPushButton("Diagnostics (first selected)")
         self.btn_bench = QPushButton("Benchmark current map view (first selected)")
         self.btn_add = QPushButton("Add selected layer(s)")
         self.btn_close = QPushButton("Close")
+        adv_btns.addWidget(self.btn_test)
         adv_btns.addWidget(self.btn_fast)
         adv_btns.addWidget(self.btn_tune)
         adv_btns.addWidget(self.btn_diag)
@@ -245,6 +250,7 @@ class AddLayerDialog(QDialog):
         self.btn_add.clicked.connect(self.add_layers)
         self.btn_diag.clicked.connect(self.diagnostics)
         self.btn_fast.clicked.connect(self.apply_fastest)
+        self.btn_test.clicked.connect(self.run_tests)
         self.btn_tune.clicked.connect(self.tune)
         self.btn_bench.clicked.connect(self.benchmark)
         self.btn_close.clicked.connect(self.reject)
@@ -322,6 +328,25 @@ class AddLayerDialog(QDialog):
         text = "\n".join(out)
         C.log("Tune %s.%s\n%s" % (it.text(0), it.text(1), text))
         show_text(self, "ST Geometry Provider - tune", text)
+
+    def run_tests(self):
+        items = self._selected()
+        if not items:
+            self.status.setText("Select a table, then press Run tests.")
+            return
+        it = items[0]
+        from . import selftest
+        with _Busy():
+            try:
+                res = selftest.run(self._conn_uri(), it.text(0), it.text(1), it.text(2),
+                                   progress=QApplication.processEvents)
+            except Exception as e:
+                res = [(selftest.PROBLEM, "Run tests", "stopped: %s" % selftest.explain(e))]
+                C.log(traceback.format_exc(), "critical")
+        text = selftest.report(res)
+        C.log("Run tests %s.%s: %s" % (it.text(0), it.text(1), text.replace("\n", " | ")))
+        self.status.setText(text.splitlines()[0])
+        show_text(self, "ST Geometry Provider - tests", text)
 
     def apply_fastest(self):
         """Fastest configuration: saved settings + the per-layer options of this dialog."""

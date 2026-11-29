@@ -11,6 +11,7 @@ These tests run **headless inside a real QGIS** (no GUI). Oracle is simulated: a
 | `test_evw.py` | Versioned view: hybrid read (unedited rows from the base table, edited through `_EVW`) returns exactly the EVW features with edits, inserts and deletes; wrongly-encoded edited rows and a corrupt base row are never misplaced (envelope check) |
 | `test_domains.py` | Esri coded-value domains and subtypes: the same codes in different domains per subtype, default-domain fallback, text domains, NULLs, subset requests, filters, unique values, parallel strips, Value Map widgets only where unambiguous |
 | `test_combined.py` | Everything together as used in practice: versioned view (hybrid, misencoded edits), descriptions, value maps through the plugin's project hook, parallel sessions, fast overview, points layer, project save and reload |
+| `test_selftest.py` | *Run tests*: a healthy setup reports only OK/INFO; typical failures (no `SDE.GDB_ITEMS`, feature class stored as `DATABASE.OWNER.TABLE` or missing, older copy still active, edit tables not visible, wrong password) each get the right plain-language message |
 | `test_tune.py` | *Tune on current map view* (6 measured combinations, fastest applied), *Fastest settings* on any machine, and the collapsed *Advanced settings* box |
 | `test_batch_decoder.py` | numpy batch decoder vs per-row decoder on random data: 2D/3D, all Z layouts, points, lines, polygons, truncated rows. Must report 0 mismatches. |
 

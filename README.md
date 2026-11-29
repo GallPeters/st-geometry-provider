@@ -20,9 +20,11 @@
 - Optional fast overview for millions of features, and true curves (arcs).
 
 ## Install
-1. Download [`releases/st_geometry_provider-1.5.zip`](releases/st_geometry_provider-1.5.zip).
+1. Download [`releases/st_geometry_provider-1.6.zip`](releases/st_geometry_provider-1.6.zip).
 2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*.
 3. Click **Add ST_Geometry Layer(s)…**, pick a connection, list tables, add. (All options are under **Advanced settings**.)
+
+**Check:** press **Run tests** (Advanced settings) to verify everything on your database in one go.
 
 **Speed:** press **Tune on current map view** once; it measures your database and applies the fastest settings.
 

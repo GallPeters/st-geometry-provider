@@ -16,6 +16,7 @@ Optional params:
 """
 
 import datetime
+import os
 import struct
 import math
 import decimal
@@ -51,6 +52,23 @@ DEFAULT_CRS = "EPSG:4326"
 
 LAST_ERRORS = {}   # "OWNER.TABLE" -> last error text (shown by the dialog)
 DOMAIN_INFO = {}   # "OWNER.TABLE" -> [DescField] (value maps for the dialog)
+DEC_INFO = {}      # "OWNER.TABLE" -> local decoder status text (for Run tests)
+EVW_INFO = {}      # "OWNER.TABLE" -> how the versioned view is read (for Run tests)
+STALE = [False]    # True when another (older) copy of the provider is the one QGIS is using
+
+
+def _plugin_version():
+    try:
+        import configparser
+        cp = configparser.ConfigParser()
+        cp.read(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "metadata.txt"),
+                encoding="utf-8")
+        return cp["general"]["version"]
+    except Exception:
+        return "?"
+
+
+PLUGIN_VERSION = _plugin_version()
 _metadata = None
 
 
@@ -1031,6 +1049,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                     except Exception as e:
                         self._dec, self._dec_info = None, "error: %s" % e
                 C.log("%s: local decoder %s" % (self._label, self._dec_info))
+                DEC_INFO[self._label] = self._dec_info
 
             # ---- true curves (arcs) kept by ArcGIS in SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA
             cadcols = [c[0] for c in cols if c[0].upper() in st_curves.CURVE_COLUMNS and (c[1] or "").upper() == "BLOB"]
@@ -1184,10 +1203,12 @@ class StGeometryProvider(QgsVectorDataProvider):
                                  "SELECT SDE_DELETES_ROW_ID FROM %s.%s WHERE SDE_DELETES_ROW_ID IS NOT NULL)"
                                  % (k, qi(owner), qi(a_t), k, qi(owner), qi(d_t)))
             self._base_rel = base
+            EVW_INFO[self._label] = "hybrid (delta tables %s/%s)" % (a_t, d_t)
             C.log("%s: versioned view read as hybrid (unedited rows from the base table, edited rows "
                   "from %s_EVW; delta tables %s/%s)" % (self._label, table, a_t, d_t))
         except Exception as e:
             self._changed_sql = None
+            EVW_INFO[self._label] = "hybrid not available: %s" % e
             C.log("%s: %s_EVW read directly (hybrid not available: %s)" % (self._label, table, e), "info")
 
     def _srid(self, conn, owner, table, geom):
@@ -1505,6 +1526,12 @@ def register_provider():
     global _metadata
     reg = QgsProviderRegistry.instance()
     if reg.providerMetadata(PROVIDER_KEY) is not None:
+        if _metadata is None:
+            # registered by other code: an older version still loaded (installed without restarting
+            # QGIS) or a second copy of the plugin. QGIS cannot replace a provider until restart.
+            STALE[0] = True
+            C.log("Another copy of the ST Geometry provider is already active - restart QGIS to use version %s"
+                  % PLUGIN_VERSION, "warning")
         return True
     _metadata = QgsProviderMetadata(PROVIDER_KEY, PROVIDER_DESC, _create_provider)
     ok = reg.registerProvider(_metadata)

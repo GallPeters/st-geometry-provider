@@ -27,6 +27,14 @@ class StGeometryPlugin(object):
     def initGui(self):  # noqa: N802
         register_provider()
         valuemaps.connect_project()          # value maps for every ST Geometry layer added to a project
+        from .provider import STALE, PLUGIN_VERSION
+        if STALE[0]:
+            try:
+                self.iface.messageBar().pushWarning(
+                    "ST Geometry Provider", "An older copy of the plugin is still active - restart QGIS to use %s."
+                    % PLUGIN_VERSION)
+            except Exception:
+                pass          # value maps for every ST Geometry layer added to a project
         icon_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icon.png")
         icon = QIcon(icon_path) if os.path.exists(icon_path) else QgsApplication.getThemeIcon("/mActionAddOracleLayer.svg")
         self.action = QAction(icon, "Add ST_Geometry Layer(s)...", self.iface.mainWindow())

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.6
+
+- **New *Run tests* button** (Advanced settings). It checks the selected table end to end on your database and explains every problem in one sentence:
+  - plugin version active (an older copy still loaded → "restart QGIS");
+  - python-oracledb and numpy available;
+  - connection (typical Oracle errors in plain words);
+  - table opens;
+  - local decoder status;
+  - Esri ST functions (extproc) work;
+  - reading a test area matches Oracle's count, and every shape sits where Esri's envelope says;
+  - **parallel sessions** return the same features as one session;
+  - **versioned view**: the fast hybrid read is active and identical to `_EVW`, or the reason it isn't;
+  - **domains**: `SDE.GDB_ITEMS` readable (if not, the exact GRANT to ask for), feature class found and how, descriptions and value maps counted;
+  - a real render.
+- **Domains found more reliably:**
+  - the feature class is looked up by `PHYSICALNAME`, `NAME = OWNER.TABLE` and `NAME = <database>.OWNER.TABLE`;
+  - the XML column is read with `XMLSERIALIZE`, `getClobVal()` or directly (`XMLTYPE` or `CLOB`);
+  - tolerant parsing: `<Field>` elements, domain names nested in `<Domain>`, coded values written inline;
+  - domain items are matched case-insensitively.
+- **Domains always logged:** every layer logs what was found ("domains - feature class found by …; N description field(s), M value map(s)") or why nothing was found.
+- **Warning when an older version is still active:** after installing without restarting QGIS (or with a second copy installed), a message bar and the log say "restart QGIS".
+- New `tools/st_domains_check.py` (console check script) and tests: `test_selftest.py` (19 checks, healthy setup plus typical failures); an alternative XML layout in `test_domains.py`.
+
 ## 1.5
 
 - **Domain and subtype descriptions** (add-layer option, on by default), read once from `SDE.GDB_ITEMS` (standard Esri XML):

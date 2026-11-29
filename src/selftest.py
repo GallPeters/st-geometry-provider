@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""
+"Run tests": checks one table end to end on the real database and reports every problem in one plain sentence.
+Read-only. Uses a small test area around the first feature so it stays quick on big tables.
+"""
+
+import sys
+import time
+
+from qgis.core import (QgsDataSourceUri, QgsVectorLayer, QgsFeatureRequest, QgsRectangle, QgsMapSettings,
+                       QgsMapRendererSequentialJob, Qgis)
+from qgis.PyQt.QtCore import QSize
+
+from . import compat as C
+from . import backend as B
+
+OK, INFO, WARN, PROBLEM = "OK", "INFO", "WARNING", "PROBLEM"
+
+
+def explain(e):
+    """Short, clear reason for common Oracle / driver errors."""
+    t = str(e)
+    codes = {
+        "ORA-01017": "wrong user name or password",
+        "ORA-28000": "the Oracle account is locked",
+        "ORA-28001": "the Oracle password has expired",
+        "ORA-12154": "the database (TNS name) could not be found - check host / service name",
+        "ORA-12514": "the service name is unknown to the database listener - check service_name",
+        "ORA-12505": "the SID is unknown to the database listener",
+        "ORA-12541": "no database listener at that host/port",
+        "ORA-12170": "connection timed out - network or firewall",
+        "ORA-00942": "table or view does not exist, or no SELECT privilege for this user",
+        "ORA-01031": "insufficient privileges",
+        "ORA-28575": "Oracle cannot start Esri's external procedure (extproc) - ask the DBA to check the ST_Geometry library setup",
+        "ORA-28576": "Esri's external procedure (extproc) connection was lost - ask the DBA to check extproc",
+        "ORA-06520": "Esri's ST_Geometry library could not be loaded by Oracle (extproc)",
+        "DPY-6005": "cannot reach the database server - network, host or port",
+        "DPY-4008": "internal bind error (please report)",
+    }
+    for code, msg in codes.items():
+        if code in t:
+            return "%s (%s)" % (msg, code)
+    if "DPY-3" in t:
+        return "this server needs python-oracledb thick mode, and the Oracle client could not be loaded (%s)" % t.split(":")[0]
+    return t.splitlines()[0][:200] if t else "unknown error"
+
+
+def _layer(base_uri, extra=""):
+    return QgsVectorLayer(base_uri + (" " + extra if extra else ""), "selftest", "stgeometry")
+
+
+def _ids(layer, rect):
+    return [f.id() for f in layer.getFeatures(QgsFeatureRequest().setFilterRect(rect))]
+
+
+def run(conn_uri, owner, table, geom, progress=None):
+    """conn_uri: QgsDataSourceUri with the connection (stcfg / stconn / host...). Returns [(status, check, message)]."""
+    from . import provider as P
+    from . import domains as DOM
+    R = []
+
+    def add(st, check, msg):
+        R.append((st, check, msg))
+        if progress:
+            progress()
+
+    label = ("%s.%s" % (owner, table)).upper()
+    # ---- 1. plugin
+    mods = [n for n, m in sys.modules.items() if n.endswith("src.provider") and hasattr(m, "PROVIDER_KEY")]
+    if P.STALE[0]:
+        add(PROBLEM, "Plugin", "an older copy of the plugin is still the active one - restart QGIS to use version %s"
+            % P.PLUGIN_VERSION)
+    elif len(mods) > 1:
+        add(PROBLEM, "Plugin", "%d copies of the plugin are installed - uninstall all, install %s once, restart QGIS"
+            % (len(mods), P.PLUGIN_VERSION))
+    else:
+        add(OK, "Plugin", "version %s active" % P.PLUGIN_VERSION)
+    # ---- 2. libraries
+    if B.oracledb is None:
+        add(INFO, "Driver", "python-oracledb is not installed - the slower Qt OCI driver is used, without parallel sessions")
+    else:
+        add(OK, "Driver", "python-oracledb %s available" % getattr(B.oracledb, "__version__", "?"))
+    try:
+        from .st_decoder import _np
+        add(OK if _np is not None else INFO, "numpy",
+            "available (fast batch decoding)" if _np is not None else "not available - geometries are decoded per row (slower)")
+    except Exception:
+        add(INFO, "numpy", "not available - geometries are decoded per row (slower)")
+    # ---- 3. connection
+    try:
+        be = B.get_backend(conn_uri)
+        add(OK, "Connection", "connected with %s" % be.kind)
+    except Exception as e:
+        add(PROBLEM, "Connection", "cannot connect: %s" % explain(e))
+        return R
+    base = QgsDataSourceUri(conn_uri.uri(False))
+    base.setDataSource(owner, table, geom, "", "")
+    base_uri = base.uri(False)
+    conn = be.acquire()
+    try:
+        # ---- 4. table
+        t0 = time.time()
+        lyr = _layer(base_uri)
+        if not lyr.isValid():
+            add(PROBLEM, "Table", "cannot open %s: %s" % (label, P.LAST_ERRORS.get(label, "see Log Messages > ST_Geometry")))
+            return R
+        add(OK, "Table", "%s opens (%d fields, key %s, %.1fs)" % (label, lyr.fields().count(),
+                                                               QgsDataSourceUri(lyr.dataProvider().dataSourceUri()).keyColumn(),
+                                                               time.time() - t0))
+        # ---- 5. decoder
+        dinfo = P.DEC_INFO.get(label, "")
+        if dinfo.startswith("ON"):
+            add(OK, "Geometry decoding", "local decoder active (%s)" % dinfo)
+        else:
+            add(INFO, "Geometry decoding", "Esri converts geometries on the server (slower): %s" % (dinfo or "decoder off"))
+        # ---- test area around the first feature
+        g = 't."%s"' % geom
+        rel = '"%s"."%s"' % (owner, table)
+        r = conn.fetchone("SELECT %s.minx, %s.miny, %s.maxx, %s.maxy FROM %s t WHERE %s IS NOT NULL AND ROWNUM = 1"
+                          % (g, g, g, g, rel, g))
+        if not r or r[0] is None:
+            add(INFO, "Test area", "the table has no geometries - remaining checks skipped")
+            return R
+        cx, cy = (float(r[0]) + float(r[2])) / 2, (float(r[1]) + float(r[3])) / 2
+        half = max((float(r[2]) - float(r[0])) * 50, (float(r[3]) - float(r[1])) * 50, 1e-6)
+        rect = QgsRectangle(cx - half, cy - half, cx + half, cy + half)
+        # ---- 6. Esri spatial functions
+        try:
+            t0 = time.time()
+            n_sql = conn.fetchone("SELECT COUNT(*) FROM %s t WHERE sde.st_envintersects(%s, :x1, :y1, :x2, :y2) = 1"
+                                  % (rel, g), {"x1": rect.xMinimum(), "y1": rect.yMinimum(),
+                                               "x2": rect.xMaximum(), "y2": rect.yMaximum()})[0]
+            add(OK, "Esri ST functions", "spatial index query works (%d features in the test area, %.2fs)" % (n_sql, time.time() - t0))
+        except Exception as e:
+            add(PROBLEM, "Esri ST functions", "sde.st_envintersects failed: %s" % explain(e))
+            n_sql = None
+        # ---- 7. reading + placement
+        old_par = B.parallel_degree()
+        B.set_parallel_degree(1)
+        t0 = time.time()
+        feats = list(lyr.getFeatures(QgsFeatureRequest().setFilterRect(rect)))
+        dt = time.time() - t0
+        ids1 = [f.id() for f in feats]
+        env = {}
+        if feats:
+            for row in conn.fetchall("SELECT t.\"%s\", %s.minx, %s.maxx FROM %s t WHERE sde.st_envintersects(%s, :x1, :y1, :x2, :y2) = 1"
+                                     % (QgsDataSourceUri(lyr.dataProvider().dataSourceUri()).keyColumn(), g, g, rel, g),
+                                     {"x1": rect.xMinimum(), "y1": rect.yMinimum(), "x2": rect.xMaximum(), "y2": rect.yMaximum()}):
+                env[int(row[0])] = (float(row[1]), float(row[2]))
+        misplaced = [f.id() for f in feats if f.id() in env and f.hasGeometry()
+                     and abs(f.geometry().boundingBox().xMinimum() - env[f.id()][0]) > 1e-6 * max(1.0, abs(env[f.id()][0]))]
+        if n_sql is not None and len(ids1) != n_sql:
+            add(PROBLEM, "Reading", "the plugin read %d features but Oracle counts %d in the test area" % (len(ids1), n_sql))
+        elif misplaced:
+            add(PROBLEM, "Reading", "%d feature(s) not where Esri's envelope says - please report" % len(misplaced))
+        else:
+            add(OK, "Reading", "%d features read correctly and in place (%.2fs)" % (len(ids1), dt))
+        # ---- 8. parallel sessions
+        if not getattr(be, "threaded", False):
+            add(INFO, "Parallel sessions", "not available with the Qt OCI driver (python-oracledb needed)")
+        else:
+            par = max(old_par, 4)
+            B.set_parallel_degree(par)
+            try:
+                idsp = _ids(lyr, rect)
+                if sorted(idsp) == sorted(ids1) and len(set(idsp)) == len(idsp):
+                    add(OK, "Parallel sessions", "%d sessions return exactly the same features as one session" % par)
+                else:
+                    add(PROBLEM, "Parallel sessions", "%d sessions returned %d features instead of %d - set Parallel sessions to 1"
+                        % (par, len(idsp), len(ids1)))
+            except Exception as e:
+                add(PROBLEM, "Parallel sessions", "failed: %s - set Parallel sessions to 1" % explain(e))
+        B.set_parallel_degree(old_par)
+        # ---- 9. versioned view
+        has_evw = conn.fetchone("SELECT COUNT(*) FROM all_views WHERE owner = :o AND view_name = :v",
+                                {"o": owner, "v": table + "_EVW"})
+        if not has_evw or not int(has_evw[0]):
+            add(INFO, "Versioned view", "no %s_EVW view visible (table not versioned, or no privilege) - nothing to check" % table)
+        else:
+            ev = _layer(base_uri, "stevw='1'")
+            how = P.EVW_INFO.get(label, "")
+            if not ev.isValid():
+                add(PROBLEM, "Versioned view", "cannot open %s_EVW: %s" % (table, P.LAST_ERRORS.get(label, "see log")))
+            else:
+                try:
+                    ids_h = _ids(ev, rect)
+                    key = QgsDataSourceUri(ev.dataProvider().dataSourceUri()).keyColumn()
+                    ids_v = [int(x[0]) for x in conn.fetchall(
+                        'SELECT t."%s" FROM %s."%s_EVW" t WHERE sde.st_envintersects(%s, :x1, :y1, :x2, :y2) = 1'
+                        % (key, '"%s"' % owner, table, g),
+                        {"x1": rect.xMinimum(), "y1": rect.yMinimum(), "x2": rect.xMaximum(), "y2": rect.yMaximum()})]
+                    same = sorted(ids_h) == sorted(ids_v)
+                    if how.startswith("hybrid ("):              # "hybrid (delta tables ...)" = active
+                        if same:
+                            add(OK, "Versioned view", "fast hybrid read active and identical to %s_EVW (%d features in the test area)"
+                                % (table, len(ids_h)))
+                        else:
+                            add(PROBLEM, "Versioned view", "hybrid read differs from %s_EVW (%d vs %d features) - please report"
+                                % (table, len(ids_h), len(ids_v)))
+                    else:
+                        add(WARN if same else PROBLEM, "Versioned view",
+                            "read directly through %s_EVW (slower): %s" % (table, how or "hybrid not available"))
+                except Exception as e:
+                    add(PROBLEM, "Versioned view", "reading %s_EVW failed: %s" % (table, explain(e)))
+        # ---- 10. domains / subtypes
+        try:
+            DOM._CACHE.clear()
+            res = DOM.load(conn, owner, table, [(c.name, c.kind) for c in _cols_of(lyr)])
+            d = DOM.DIAG.get(label, {})
+            if not d.get("found_by"):
+                add(PROBLEM, "Domains", d.get("error") or "feature class not found in SDE.GDB_ITEMS")
+            elif not d.get("fields_with_domain"):
+                add(INFO, "Domains", "this feature class has no coded-value domains (found in SDE.GDB_ITEMS by %s)" % d["found_by"])
+            elif d.get("domains_loaded", 0) < d.get("domains_requested", 0):
+                add(WARN, "Domains", "%d of %d domains could not be read (%d description fields, %d value maps)"
+                    % (d["domains_requested"] - d["domains_loaded"], d["domains_requested"], len(res), d["valuemaps"]))
+            else:
+                add(OK, "Domains", "%d description field(s) and %d value map(s); subtype field %s with %d subtypes; "
+                    "%d domain(s) (feature class found by %s)"
+                    % (len(res), d["valuemaps"], d["subtype_field"] or "-", d["subtypes"], d["domains_loaded"], d["found_by"]))
+        except Exception as e:
+            d = DOM.DIAG.get(label, {})
+            if d.get("gdb_items") is False:
+                add(PROBLEM, "Domains", "SDE.GDB_ITEMS is missing or not readable for this user (%s) - ask the DBA: "
+                    "GRANT SELECT ON SDE.GDB_ITEMS TO <your user>" % explain(e))
+            else:
+                add(PROBLEM, "Domains", "reading domains failed: %s" % explain(e))
+        # ---- 11. render
+        errs = []
+        orig = C.log
+
+        def capture(msg, level="info"):
+            if level == "critical":
+                errs.append(str(msg).splitlines()[0])
+            orig(msg, level)
+
+        C.log = capture
+        try:
+            ms = QgsMapSettings()
+            ms.setLayers([lyr])
+            ms.setDestinationCrs(lyr.crs())
+            ms.setExtent(rect)
+            ms.setOutputSize(QSize(800, 600))
+            ms.setFlag(Qgis.MapSettingsFlag.UseRenderingOptimization, True)
+            job = QgsMapRendererSequentialJob(ms)
+            t0 = time.time()
+            job.start()
+            job.waitForFinished()
+            dt = time.time() - t0
+        finally:
+            C.log = orig
+        if errs:
+            add(PROBLEM, "Rendering", errs[0][:200])
+        else:
+            add(OK, "Rendering", "test area drawn without errors (%.2fs)" % dt)
+    finally:
+        conn.close()
+    return R
+
+
+def _cols_of(lyr):
+    """Real columns (name, kind) of a layer, without description fields."""
+    class Col(object):
+        def __init__(self, name, kind):
+            self.name, self.kind = name, kind
+    out = []
+    for f in lyr.fields():
+        if f.typeName() == "description":
+            continue
+        tn = f.typeName().upper()
+        kind = "string" if tn in ("NVARCHAR2", "VARCHAR2", "CHAR", "NCHAR", "CLOB", "NCLOB", "VARCHAR", "ROWID") else (
+            "datetime" if tn == "DATE" or tn.startswith("TIMESTAMP") else "int64")
+        out.append(Col(f.name(), kind))
+    return out
+
+
+def report(results):
+    problems = sum(1 for r in results if r[0] == PROBLEM)
+    warnings = sum(1 for r in results if r[0] == WARN)
+    head = ("ALL CHECKS PASSED" if not problems and not warnings else
+            "%d PROBLEM(S), %d WARNING(S) - see below" % (problems, warnings))
+    lines = [head, ""]
+    for st, check, msg in results:
+        lines.append("[%s] %s: %s" % (st, check, msg))
+    return "\n".join(lines)
