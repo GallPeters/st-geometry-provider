@@ -106,6 +106,58 @@ from src import domains as DOMMOD
 check("XML with a UTF-16 declaration in a str is parsed",
       DOMMOD._ln(DOMMOD._xml('<?xml version="1.0" encoding="UTF-16"?><a><b/></a>').tag) == "a")
 
+# ---- features selected on the map ("buildings in the sea"): each one drawn again like the canvas and compared
+from qgis.core import QgsProject, QgsVectorLayer as _VL, QgsMapSettings as _MS
+from qgis.PyQt.QtCore import QSize as _QS
+import qgis.utils
+check("nothing selected -> how to use it", "select a few of them" in by["Selected features"][1], by["Selected features"][1][:60])
+ul = _VL("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stevw='1'", "map layer", "stgeometry")
+QgsProject.instance().addMapLayer(ul)
+
+
+class _Canvas(object):
+    def mapSettings(self):
+        m = _MS()
+        m.setDestinationCrs(ul.crs())
+        m.setExtent(ul.extent())
+        m.setOutputSize(_QS(400, 300))
+        return m
+
+
+class _Iface(object):
+    def mapCanvas(self):
+        return _Canvas()
+
+
+qgis.utils.iface = _Iface()
+e_id = sorted(edited)[0]
+u_id = next(r["oid"] for r in ROWS if r["oid"] not in edited and r["oid"] not in ROWS_KIND)
+ul.selectByIds([e_id, u_id])
+out, by = run()
+sea = by["Sea code"][1]
+check("selected features in place -> OK + Sea code", by["Selected features"][0] == "OK" and sea.startswith("W=H ")
+      and "F=b R=b" in sea and ("a1" in sea or "a2" in sea) and "BLDG" not in sea, sea)
+_ff = P.StFeatureIterator.fetchFeature
+
+
+def shifted(self, f):                     # a feature drawn ~100 km away from where Esri says
+    ok = _ff(self, f)
+    if ok and f.id() == u_id and f.hasGeometry():
+        g = f.geometry()
+        g.translate(100000.0, 0.0)
+        f.setGeometry(g)
+    return ok
+
+
+P.StFeatureIterator.fetchFeature = shifted
+out, by = run()
+P.StFeatureIterator.fetchFeature = _ff
+sea = by["Sea code"][1]
+check("feature drawn far away -> PROBLEM, F/R = 0, distance k5", by["Selected features"][0] == "PROBLEM"
+      and "F=0 R=0 k5" in sea, sea)
+QgsProject.instance().removeMapLayer(ul.id())
+qgis.utils.iface = None
+
 P.STALE[0] = True
 out, by = run()
 check("older copy still active -> 'restart QGIS'", by["Plugin"][0] == "PROBLEM" and "restart QGIS" in by["Plugin"][1])

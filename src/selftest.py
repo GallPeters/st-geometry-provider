@@ -4,6 +4,7 @@
 Read-only. Uses a small test area around the first feature so it stays quick on big tables.
 """
 
+import math
 import sys
 import time
 
@@ -206,6 +207,11 @@ def run(conn_uri, owner, table, geom, progress=None):
                     _evw_placement(add, conn, ev, owner, table, geom, label, how.startswith("hybrid ("))
                 except Exception as e:
                     add(PROBLEM, "Versioned view placement", "check failed: %s" % explain(e))
+        # ---- 9b. features the user selected on the map (e.g. buildings drawn in the sea)
+        try:
+            _sea_probe(add, conn, owner, table, geom, label)
+        except Exception as e:
+            add(INFO, "Sea code", "not available: %s" % explain(e))
         # ---- 10. domains / subtypes
         try:
             DOM._CACHE.clear()
@@ -270,6 +276,182 @@ def run(conn_uri, owner, table, geom, progress=None):
     finally:
         conn.close()
     return R
+
+
+def _box_match(b, e):
+    """Does a drawn bounding box b (QgsRectangle) sit on Esri's stored envelope e (minx, miny, maxx, maxy)?"""
+    if b is None or e is None or e[0] is None:
+        return False
+    e = [float(v) for v in e]
+    tol = max(1e-3 * math.hypot(e[2] - e[0], e[3] - e[1]), 1e-6 * max(1.0, max(abs(v) for v in e)))
+    return all(abs(a - x) <= tol for a, x in zip(e, (b.xMinimum(), b.yMinimum(), b.xMaximum(), b.yMaximum())))
+
+
+def _sea_probe(add, conn, owner, table, geom, label):
+    """Features the user SELECTED on the map (e.g. buildings drawn in the sea), in any loaded layer of this
+    table. Each one is drawn again exactly as the map draws it (map view, overview, parallel sessions) and by
+    its id alone, and compared with what Esri stores. One short 'Sea code' line, no private data:
+      W=H hybrid / D direct / T table (no versioned view)   S layer SRID   L local decoder   P parallel sessions
+      per feature  #<n>:aAdDvVtT sXY eE F=f R=r kK
+        a/d  rows of this feature in the A / D delta tables      v/t  rows with this id in <TABLE>_EVW / the table
+        sXY  X: SRID of the _EVW row = layer SRID (1/0, - none), Y: same for the table row
+        eE   Esri's own conversion (st_asbinary) of the _EVW row sits on its envelope (1/0)
+        F    shape read by its id alone        R  shape(s) drawn on the map now (+count when drawn more than once)
+             v = on Esri's _EVW envelope, t = on the table's envelope, b = both, 0 = neither, - = not drawn,
+             c = one-pixel overview cell
+        kK   distance between the drawn shape and Esri's place, 10^K map units"""
+    from qgis.core import QgsProject, QgsCoordinateTransform
+    from . import provider as P
+    lyrs = []
+    for l in QgsProject.instance().mapLayers().values():
+        try:
+            if l.providerType() != P.PROVIDER_KEY or not l.selectedFeatureCount():
+                continue
+            u = QgsDataSourceUri(l.source())
+            if ("%s.%s" % (u.schema(), u.table())).upper() == label:
+                lyrs.append(l)
+        except Exception:
+            continue
+    if not lyrs:
+        add(INFO, "Selected features", "none selected - to check features drawn in the wrong place: select a few of "
+            "them on the map (keep them in view), then Run tests again on this table")
+        return
+    ul = lyrs[0]
+    pv = ul.dataProvider()
+    want = sorted(ul.selectedFeatureIds())[:5]
+    u = QgsDataSourceUri(ul.source())
+    key = u.keyColumn() or QgsDataSourceUri(pv.dataSourceUri()).keyColumn()
+    evw_on = u.hasParam("stevw") and u.param("stevw") == "1"
+    S = None
+    try:
+        S = pv._srid(conn, owner, table, geom)
+    except Exception:
+        pass
+    hyb = bool(getattr(pv, "_changed_sql", None))
+    W = ("H" if hyb else "D") if evw_on and getattr(pv, "_relation", "").endswith('_EVW"') else "T"
+    try:
+        src = P.StFeatureSource(pv)
+        Lf = int(src.dec is not None)
+    except Exception:
+        Lf = -1
+    head = "W=%s S=%s L=%d P=%d n=%d" % (W, S, Lf, B.parallel_degree(), ul.selectedFeatureCount())
+
+    # ---- drawn: render the layer exactly like the map canvas does, recording the selected features
+    rec = {i: [] for i in want}
+    orig = P.StFeatureIterator.fetchFeature
+
+    def spy(self, f):
+        ok = orig(self, f)
+        if ok and f.id() in rec:
+            g = f.geometry() if f.hasGeometry() else None
+            rec[f.id()].append((QgsRectangle(g.boundingBox()) if g is not None else None,
+                                bool(getattr(self, "_ov", False)) and getattr(self, "_tol", 0) > 0
+                                and g is not None and g.boundingBox().width() <= getattr(self, "_tol", 0) * 1.001))
+        return ok
+
+    drawn_ok = True
+    try:
+        from qgis.utils import iface
+        cms = iface.mapCanvas().mapSettings()
+        ext = QgsCoordinateTransform(cms.destinationCrs(), ul.crs(), QgsProject.instance()).transformBoundingBox(
+            cms.visibleExtent())
+        ms = QgsMapSettings(cms)
+        ms.setLayers([ul])
+        ms.setDestinationCrs(ul.crs())
+        ms.setExtent(ext)
+        P.StFeatureIterator.fetchFeature = spy
+        try:
+            job = QgsMapRendererSequentialJob(ms)
+            job.start()
+            job.waitForFinished()
+        finally:
+            P.StFeatureIterator.fetchFeature = orig
+    except Exception:
+        drawn_ok = False
+
+    # ---- Esri's facts
+    g = 't."%s"' % geom
+    reg = rid = None
+    r = conn.fetchone("SELECT registration_id, rowid_column FROM sde.table_registry WHERE owner = :o AND table_name = :t",
+                      {"o": owner, "t": table})
+    if r and r[0] is not None:
+        reg, rid = int(r[0]), (r[1] or key)
+    has_evw = conn.fetchone("SELECT COUNT(*) FROM all_views WHERE owner = :o AND view_name = :v",
+                            {"o": owner, "v": table + "_EVW"})
+    has_evw = bool(has_evw and int(has_evw[0]))
+    evw = '"%s"."%s_EVW"' % (owner, table)
+    base = '"%s"."%s"' % (owner, table)
+
+    def rows(rel, k):
+        sel = "%s.minx, %s.miny, %s.maxx, %s.maxy, %s.srid" % (g, g, g, g, g)
+        if rid:
+            sel += ', t."%s"' % rid
+        return conn.fetchall('SELECT %s FROM %s t WHERE t."%s" = :k' % (sel, rel, key), {"k": k})
+
+    def cnt(sql, k):
+        try:
+            r = conn.fetchone(sql, {"k": k})
+            return str(int(r[0])) if r else "?"
+        except Exception:
+            return "?"
+
+    def where(b, ev, tb, cell):
+        if b is None:
+            return "-"
+        if cell:
+            return "c"
+        inv, inb = _box_match(b, ev), _box_match(b, tb)
+        return "b" if inv and inb else "v" if inv else "t" if inb else "0"
+
+    out, bad = [], 0
+    for n, fid in enumerate(want, 1):
+        vr = rows(evw, fid) if has_evw else []
+        tr = rows(base, fid)
+        ev = vr[0][:4] if vr else None
+        tb = tr[0][:4] if tr else None
+        rv = (vr[0][5] if vr and rid else tr[0][5] if tr and rid else fid)
+        a = d = "-"
+        if reg is not None and rid:
+            a = cnt('SELECT COUNT(*) FROM "%s"."A%d" WHERE "%s" = :k' % (owner, reg, rid), rv)
+            d = cnt('SELECT COUNT(*) FROM "%s"."D%d" WHERE SDE_DELETES_ROW_ID = :k' % (owner, reg), rv)
+        sx = "-" if not vr or vr[0][4] is None or S is None else str(int(int(vr[0][4]) == S))
+        sy = "-" if not tr or tr[0][4] is None or S is None else str(int(int(tr[0][4]) == S))
+        e = "-"
+        if vr:
+            try:
+                w = conn.fetchone('SELECT sde.st_asbinary(%s) FROM %s t WHERE t."%s" = :k' % (g, evw, key), {"k": fid})
+                eg = P.wkb_to_geometry(w[0]) if w and w[0] is not None else None
+                e = str(int(eg is not None and _box_match(eg.boundingBox(), ev)))
+            except Exception:
+                e = "x"
+        try:
+            fg = ul.getFeature(fid)
+            fb = fg.geometry().boundingBox() if fg.hasGeometry() else None
+        except Exception:
+            fb = None
+        F = where(fb, ev, tb, False)
+        drawn = rec.get(fid, [])
+        if not drawn_ok:
+            R = "?"
+        elif not drawn:
+            R = "-"
+        else:
+            R = "".join(sorted(set(where(b, ev, tb, c) for b, c in drawn))) + (str(len(drawn)) if len(drawn) > 1 else "")
+        k = ""
+        ref = ev or tb
+        far = [b for b, c in drawn if b is not None and not c] + ([fb] if fb is not None else [])
+        if ref is not None and ref[0] is not None and far:
+            cx, cy = (float(ref[0]) + float(ref[2])) / 2, (float(ref[1]) + float(ref[3])) / 2
+            dist = max(math.hypot(b.center().x() - cx, b.center().y() - cy) for b in far)
+            if dist > 0 and not all(_box_match(b, ref) for b in far):
+                k = " k%d" % int(round(math.log10(dist)))
+        if "0" in F or "0" in R or k:
+            bad += 1
+        out.append("#%d:a%sd%sv%dt%d s%s%s e%s F=%s R=%s%s" % (n, a, d, len(vr), len(tr), sx, sy, e, F, R, k))
+    add(PROBLEM if bad else OK, "Selected features",
+        "%d of %d selected feature(s) drawn away from Esri's place - type the Sea code line" % (bad, len(want)) if bad
+        else "%d selected feature(s) drawn where Esri says - type the Sea code line anyway" % len(want))
+    add(INFO, "Sea code", head + " | " + " | ".join(out))
 
 
 def _evw_placement(add, conn, ev, owner, table, geom, label, hybrid):
