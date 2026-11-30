@@ -50,16 +50,23 @@ QgsApplication.processEvents()
 check("three tabs: Layers, General settings, Scheme",
       [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Layers", "General settings", "Scheme"])
 check("Layers tab: list, add and the load-time options shown (not hidden)",
-      all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as, dlg.arcs, dlg.btn_test))
-      and not dlg.parallel.isVisible())
+      all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as, dlg.arcs))
+      and not dlg.parallel.isVisible() and not dlg.btn_test.isVisible())
+from qgis.PyQt.QtWidgets import QPushButton as _PB, QToolButton as _TB, QLabel as _LB
+check("minimal: only List tables, Add, Fastest settings, Run tests, Refresh buttons; no tool menu, no Close",
+      sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Fastest settings", "List tables", "Refresh", "Run tests"]
+      and not [b for b in dlg.findChildren(_TB) if b.text()] and not any(hasattr(dlg, n) for n in ("tune", "benchmark", "diagnostics")),
+      str(sorted(b.text() for b in dlg.findChildren(_PB))))
+check("minimal: no explanation texts (every label short)",
+      all(len(l.text()) <= 25 for l in dlg.findChildren(_LB) if l is not dlg.status), str([l.text() for l in dlg.findChildren(_LB) if len(l.text()) > 25 and l is not dlg.status])[:120])
 check("options without a user choice are gone (driver, decoder, timing, EVW, type, domains, extent, _DESC)",
       not any(hasattr(dlg, n) for n in ("backend_combo", "dec_combo", "chk_timing", "chk_evw", "gtype", "chk_dom",
                                         "chk_ext", "chk_desc", "idx_max", "adv")))
 dlg.tabs.setCurrentIndex(1)
 QgsApplication.processEvents()
-check("General settings tab: parallel, plain scan %, overview + px, draw arcs + tolerance",
+check("General settings tab: parallel, plain scan %, overview + px, draw arcs + tolerance, Fastest settings, Run tests",
       all(w.isVisible() for w in (dlg.parallel, dlg.scan_pct, dlg.chk_ov, dlg.ov_px, dlg.chk_arcs, dlg.curve_type,
-                                  dlg.curve_val, dlg.btn_fast, dlg.btn_tune)) and dlg.scan_pct.suffix().strip().startswith("%"))
+                                  dlg.curve_val, dlg.btn_fast, dlg.btn_test)) and dlg.scan_pct.suffix().strip().startswith("%"))
 dlg.tabs.setCurrentIndex(0)
 
 # general settings apply at once to every ST Geometry layer of the project
@@ -113,15 +120,6 @@ check("table without a versioned view: plain name, read from the table", nl.isVa
 dlg.hide()
 B.set_parallel_degree(1)
 B.set_overview(False)
-dlg.tune()
-text = shown[-1] if shown else ""
-print("\n".join("    " + l for l in text.splitlines()))
-lines = [l for l in text.splitlines() if l.startswith("parallel")]
-check("tune: 6 combinations measured", len(lines) == 6, "%d" % len(lines))
-check("tune: fastest combination applied", "APPLIED" in text
-      and ("parallel %d" % B.parallel_degree()) in text.split("APPLIED:")[1]
-      and dlg.parallel.value() == B.parallel_degree() and dlg.chk_ov.isChecked() == B.overview_enabled())
-
 B.set_parallel_degree(1)
 B.set_overview(False)
 B.set_scan_percent(40)

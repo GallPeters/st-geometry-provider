@@ -212,8 +212,7 @@ Early measurements with the Qt OCI driver showed that reading the raw LOB, `st_a
 **Settings in the dialog**
 
 - **Driver:** always Auto (python-oracledb, fallback Qt OCI); not a user choice since 1.7.
-- **Parallel sessions per layer** (General settings tab): 1 to 16. 1 means a single session and no background threads.
-- **Diagnostics** (Layers tab → *More*): prints the driver, detected type and CRS, and timings, including a full-layer read with the current parallel setting.
+- **Parallel sessions** (General settings tab): 1 to 16. 1 means a single session and no background threads.
 
 **QGIS settings that also help** (Settings → Options → Rendering):
 
@@ -282,7 +281,7 @@ The log shows `versioned view read as hybrid …` when the layer loads, and the 
 ## 12. Troubleshooting
 
 - **View → Panels → Log Messages → "ST_Geometry"**: connection and driver used, detection results, skipped columns, and the full SQL of any failed query.
-- **Dialog → Diagnostics** gives short timing lines without coordinates or names, safe to share.
+- **Run tests** (General settings tab) gives short code lines without coordinates or names, safe to share.
 - If anything misbehaves after the update, set **Parallel sessions = 1** and/or **Driver = Qt OCI only**. Both return to the simplest, single-session code paths.
 
 ### Layer source format (advanced)
@@ -339,7 +338,7 @@ The plugin no longer needs a QGIS Oracle connection. Copy `connections.example.j
 - **Security:** a password written in the file is plain text, readable by anyone who can read the file. Prefer an empty password (asked once per session), or a read-only database account limited to the needed schemas.
 
 ### Timing log
-Off by default and not in the dialog since 1.7 (the Benchmark switches it on for its own measurements). When on, every map read writes two lines to *Log Messages → ST_Geometry*:
+Off by default and not in the dialog since 1.7. When on, every map read writes two lines to *Log Messages → ST_Geometry*:
 
 - a `start` line with the chosen plan (`spatial=index|scan|none`);
 - an end line with `rows`, `wait_db` (Oracle plus network), `build` (Python), `qgis` (drawing) and `total`.
@@ -374,7 +373,6 @@ Measurements showed that the **per-row conversion on the server** (`sde.st_asbin
 
 ### Settings
 - Always *local decoder where verified* (since 1.7 not a user choice): shapes the decoder can't verify still go to Esri's `st_asbinary`.
-- The **Benchmark** has a line **B3b**: fetching raw bytes plus local decoding time, to compare with **B4** (Esri conversion).
 
 ### Refinements
 - **Verify once, not on every open.** When a layer is added, the verified decoder settings and spatial-reference parameters are stored in the layer source (`stdec=`). So is the OBJECTID range used for splitting reads (`stkeys=`). Reopening a project runs no verification and no spatial-reference or key-range queries. Protection stays the same: only verified shape types are decoded locally, and any row that doesn't decode cleanly still goes to Esri. To re-verify (e.g. after changing Force 2D), re-add the layer.
@@ -500,25 +498,25 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 *Add ST_Geometry Layer(s)…* opens one window with the connection on top and three tabs. The connection list shows every connection of `connections.json` (marked `[connections.json]`) and then the QGIS Oracle connections; the window opens on the one used last time. Each layer stores its own connection, so a project can mix connections.
 
-**Layers** - *List tables*, search, the table list, *Add selected layer(s)*, *Run tests* and *More* (Diagnostics, Benchmark). The options below are fixed for each layer when it is added:
+**Layers** - *List tables*, search, the table list and *Add*. The options below are fixed for each layer when it is added:
 
 | Option | Default | |
 |---|---|---|
 | Force 2D | **Ticked** | Smaller geometries; the decoder needs no Z verification |
-| Load polygons as | Polygons | Lines (boundaries) or points (centroid inside); polygon tables only, ignored for others |
-| Arcs (true curves) | Off | Off / on, QGIS segments them / on, segmented by the plugin (see the section on arcs) |
+| Polygons as | Polygons | Lines (boundaries) or points (centroid inside); polygon tables only, ignored for others |
+| Arcs | Off | Off / on, QGIS segments them / on, segmented by the plugin (see the section on arcs) |
 
 **General settings** - saved in your QGIS profile and applied **at once to every ST Geometry layer in the project** (they are redrawn):
 
 | Option | Fastest / default | Reason |
 |---|---|---|
-| Parallel sessions per layer | **4** | Large reads split into view strips (index plan) or OBJECTID ranges (scan). *Tune on current map view* finds the best value for your database. |
-| Use plain scan above | **10 % of the table** (at least 50,000 rows) | Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row. |
+| Parallel sessions | **4** | Large reads split into view strips (index plan) or OBJECTID ranges (scan). |
+| Plain scan above | **10 %** of the table (at least 50,000 rows) | Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row. |
 | Fast overview | **On**, 1 px | No geometry fetched for sub-pixel features (map drawing only) |
-| Draw arcs of layers added with arcs | On | Off = ArcGIS densified shape for every layer |
-| Arc segmentation | max angle 1° | For layers added with *segmented by the plugin* |
+| Draw arcs | On | Off = ArcGIS densified shape for every layer |
+| Arc segments | max angle 1° | For layers added with *segmented by the plugin* |
 
-*Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions.
+Two buttons: *Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions; *Run tests* checks the table selected in the Layers tab (section 23).
 
 **Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*). Only the **tables *List tables* shows** are listed (the `schemas` of the connection in `connections.json`), and only the **domains they use** (from `SDE.GDB_ITEMRELATIONSHIPS`; every domain if that is not readable).
 
@@ -543,14 +541,7 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 ## 21. Tuning on your own database
 
-The ideal settings depend on your Oracle server: CPU, load, network and index behaviour. A plugin can't know these in advance, so the dialog can **measure** them.
-
-**Tune on current map view:** select the table you're looking at and press the button. The plugin renders the current map view with each combination of
-
-- parallel sessions **1, 4, 8**, and
-- fast overview **off / on**
-
-through QGIS's real renderer, after a warm-up render and taking the best of two renders per combination. It then **applies the fastest combination** and shows the timings. Run it on a typical view, or on the view that matters most to you (e.g. a dense, zoomed-out one).
+The ideal settings depend on your Oracle server: CPU, load, network and index behaviour. *Fastest settings* applies values measured on typical servers; if a shared database needs fewer sessions, lower *Parallel sessions*. (The *Tune*, *Diagnostics* and *Benchmark* buttons were removed in 1.7 to keep the dialog simple.)
 
 **Why the strategy changed in 1.3.** Earlier versions split parallel index reads with `MOD(OBJECTID, N)`, which repeated the full ST index search in every session. The fast overview also used two queries, which ran the spatial filter twice. Both multiplied work on the database server. In 1.3:
 - parallel index reads are split into **view strips**, so the index work is divided between sessions;
@@ -594,7 +585,7 @@ Geodatabases created with ArcSDE XML storage (`XML_COLUMN_STORAGE = SDE_XML`) ke
 
 ## 23. Run tests (self-check on your database)
 
-Layers tab → **Run tests** checks the selected table end to end and prints one line per check: **OK**, **INFO** (works, with a note), **WARNING** (works, but slower or incomplete) or **PROBLEM** (with the reason and what to do).
+General settings tab → **Run tests** checks the table selected in the Layers tab end to end and prints one line per check: **OK**, **INFO** (works, with a note), **WARNING** (works, but slower or incomplete) or **PROBLEM** (with the reason and what to do).
 
 | Check | What it verifies |
 |---|---|

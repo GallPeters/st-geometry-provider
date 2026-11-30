@@ -20,13 +20,11 @@
 - Optional fast overview for millions of features, and true curves (arcs).
 
 ## Install
-1. Download [`releases/st_geometry_provider-1.6.zip`](releases/st_geometry_provider-1.6.zip).
+1. Download [`releases/st_geometry_provider-1.7.zip`](releases/st_geometry_provider-1.7.zip).
 2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*.
 3. Click **Add ST_Geometry Layer(s)…**, pick a connection, list tables, add. Three tabs: **Layers** (add, with the per-layer options), **General settings** (applied at once to every layer) and **Scheme** (feature classes, fields × subtypes, domains and their values).
 
-**Check:** press **Run tests** (Layers tab) to verify everything on your database in one go.
-
-**Speed:** press **Tune on current map view** (General settings tab) once; it measures your database and applies the fastest settings.
+**General settings** tab: **Fastest settings** and **Run tests** (checks the table selected in Layers).
 
 **Connections:** use a QGIS Oracle connection, or copy `connections.example.json` to `connections.json` and fill it in.
 

@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""'Add ST_Geometry layer' dialog + diagnostics."""
+"""'Add ST_Geometry layer' dialog."""
 
 import time
 import traceback
 
-from qgis.core import (QgsDataSourceUri, QgsVectorLayer, QgsProject, QgsFeatureRequest, QgsRectangle, QgsFeature)
+from qgis.core import QgsDataSourceUri, QgsVectorLayer, QgsProject
 from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QPushButton, QLineEdit,
                                  QTreeWidget, QTreeWidgetItem, QCheckBox, QLabel, QMessageBox, QAbstractItemView,
                                  QApplication, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QTabWidget, QWidget,
-                                 QGroupBox, QToolButton, QMenu, QSplitter, QTableWidget, QTableWidgetItem)
+                                 QGroupBox, QSplitter, QTableWidget, QTableWidgetItem)
 
 from . import compat as C
 from . import backend as B
@@ -101,20 +101,13 @@ class AddLayerDialog(QDialog):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        self.btn_close = QPushButton("Close")
-        btns.addWidget(self.btn_close)
-        lay.addLayout(btns)
-        self.btn_close.clicked.connect(self.reject)
 
         for n in B.config_connection_names():
             self.conn_combo.addItem("%s   [connections.json]" % n, ("cfg", n))
         for n in B.oracle_connection_names():
             self.conn_combo.addItem(n, ("qgis", n))
         if self.conn_combo.count() == 0:
-            self.status.setText("No connections: fill connections.json in the plugin folder, "
-                                "or create one in Browser > Oracle > New Connection.")
+            self.status.setText("No connections (connections.json or Browser > Oracle).")
         self._select_last_connection()
         self.conn_combo.currentIndexChanged.connect(self._conn_changed)
         self.tabs.currentChanged.connect(self._tab_changed)
@@ -125,8 +118,7 @@ class AddLayerDialog(QDialog):
         lay = QVBoxLayout(w)
         row = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText("filter by owner / table name")
-        row.addWidget(QLabel("Search:"))
+        self.search.setPlaceholderText("Search")
         row.addWidget(self.search, 1)
         self.btn_list = QPushButton("List tables")
         row.addWidget(self.btn_list)
@@ -139,63 +131,33 @@ class AddLayerDialog(QDialog):
         self.tree.setSortingEnabled(True)
         lay.addWidget(self.tree, 1)
 
-        box = QGroupBox("Options of the layers being added (fixed for each layer once it is added)")
+        box = QGroupBox("New layers")
         grid = QGridLayout(box)
-        self.chk_2d = QCheckBox("Force 2D (drop Z/M)")
+        self.chk_2d = QCheckBox("Force 2D")
         self.chk_2d.setChecked(True)                    # fastest: smaller geometries, no Z verification needed
         grid.addWidget(self.chk_2d, 0, 0, 1, 2)
         self.geom_as = QComboBox()
-        for v, t in (("", "Polygons (as stored)"), ("boundary", "Lines - polygon boundaries"),
-                     ("point", "Points - centroid, kept inside the polygon")):
+        for v, t in (("", "Polygons"), ("boundary", "Lines"), ("point", "Points")):
             self.geom_as.addItem(t, v)
-        self.geom_as.setToolTip("Polygon tables only (ignored for other tables): load the boundaries (all rings, "
-                                "holes included) as lines, or one point per feature (centroid; if it falls outside "
-                                "the polygon, a point on the surface). The same table can be added several times.")
-        grid.addWidget(QLabel("Load polygons as:"), 1, 0)
+        grid.addWidget(QLabel("Polygons as:"), 1, 0)
         grid.addWidget(self.geom_as, 1, 1)
         self.arcs = QComboBox()
-        self.arcs.addItem("Off - ArcGIS densified shape (fastest)", "off")
-        self.arcs.addItem("On - QGIS segments them (Options > Rendering > Curve segmentation)", "curves")
-        self.arcs.addItem("On - segmented by the plugin (tolerance in General settings)", "segmentize")
-        self.arcs.setToolTip("Arcs are read from SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA and verified against the "
-                             "ST shape when the layer is added. Drawing them can be switched off for all layers "
-                             "in General settings.")
-        grid.addWidget(QLabel("Arcs (true curves):"), 2, 0)
+        self.arcs.addItem("Off", "off")
+        self.arcs.addItem("On (QGIS segments)", "curves")
+        self.arcs.addItem("On (plugin segments)", "segmentize")
+        grid.addWidget(QLabel("Arcs:"), 2, 0)
         grid.addWidget(self.arcs, 2, 1)
         grid.setColumnStretch(1, 1)
         lay.addWidget(box)
-        note = QLabel("Always: the versioned view (<TABLE>_EVW) when the table has one (\"EVW\" in the layer name); "
-                      "domain and subtype descriptions instead of codes; exact data extent. Descriptions and "
-                      "extent are read again each time the project is opened.")
-        note.setWordWrap(True)
-        note.setEnabled(False)
-        lay.addWidget(note)
-
         btns = QHBoxLayout()
-        self.btn_test = QPushButton("Run tests")
-        self.btn_test.setToolTip("Checks the first selected table end to end on the database (connection, decoder, "
-                                 "Esri functions, parallel sessions, versioned view, domains, rendering) and explains "
-                                 "any problem in one sentence.")
-        self.btn_more = QToolButton()
-        self.btn_more.setText("More")
-        self.btn_more.setPopupMode(C.qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
-        menu = QMenu(self.btn_more)
-        self.act_diag = menu.addAction("Diagnostics (first selected)")
-        self.act_bench = menu.addAction("Benchmark current map view (first selected)")
-        self.btn_more.setMenu(menu)
-        self.btn_add = QPushButton("Add selected layer(s)")
+        self.btn_add = QPushButton("Add")
         self.btn_add.setDefault(True)
-        btns.addWidget(self.btn_test)
-        btns.addWidget(self.btn_more)
         btns.addStretch(1)
         btns.addWidget(self.btn_add)
         lay.addLayout(btns)
 
         self.btn_list.clicked.connect(self.list_tables)
         self.btn_add.clicked.connect(self.add_layers)
-        self.btn_test.clicked.connect(self.run_tests)
-        self.act_diag.triggered.connect(self.diagnostics)
-        self.act_bench.triggered.connect(self.benchmark)
         self.search.textChanged.connect(self.apply_filter)
         self.tree.itemDoubleClicked.connect(lambda *a: self.add_layers())
         return w
@@ -204,31 +166,20 @@ class AddLayerDialog(QDialog):
     def _general_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
-        info = QLabel("Applied at once to every ST Geometry layer in the project.")
-        info.setWordWrap(True)
-        lay.addWidget(info)
         grid = QGridLayout()
         self.parallel = QSpinBox()
         self.parallel.setRange(1, 16)
         self.parallel.setValue(B.parallel_degree())
-        self.parallel.setToolTip("Oracle sessions used concurrently for one big map read. 1 = off.")
-        grid.addWidget(QLabel("Parallel sessions per layer:"), 0, 0)
+        grid.addWidget(QLabel("Parallel sessions:"), 0, 0)
         grid.addWidget(self.parallel, 0, 1)
         self.scan_pct = QSpinBox()
         self.scan_pct.setRange(1, 100)
-        self.scan_pct.setSuffix(" % of the table")
+        self.scan_pct.setSuffix(" %")
         self.scan_pct.setValue(int(round(B.scan_percent())))
-        self.scan_pct.setToolTip("When the map view holds more than this share of the table's rows, the whole table "
-                                 "is scanned instead of using the ST spatial index (at least %s rows). 10 %% is the "
-                                 "measured break-even point." % format(B.AUTO_SCAN_MIN, ","))
-        grid.addWidget(QLabel("Use plain scan above:"), 1, 0)
+        grid.addWidget(QLabel("Plain scan above:"), 1, 0)
         grid.addWidget(self.scan_pct, 1, 1)
-        self.chk_ov = QCheckBox("Fast overview: draw features smaller than")
+        self.chk_ov = QCheckBox("Fast overview below")
         self.chk_ov.setChecked(B.overview_enabled())
-        self.chk_ov.setToolTip("Map drawing only. Features whose envelope is smaller than the given number of "
-                               "screen pixels are drawn as pixel squares, merged in Oracle (one per pixel cell and "
-                               "style value) - no geometry is fetched for them. Identify, selection, attribute table, "
-                               "export and processing always get exact geometries.")
         self.ov_px = QDoubleSpinBox()
         self.ov_px.setRange(0.5, 10.0)
         self.ov_px.setSingleStep(0.5)
@@ -238,21 +189,19 @@ class AddLayerDialog(QDialog):
         self.ov_px.setEnabled(self.chk_ov.isChecked())
         grid.addWidget(self.chk_ov, 2, 0)
         grid.addWidget(self.ov_px, 2, 1)
-        grid.addWidget(QLabel("as pixel cells (identify / selection / export stay exact)"), 2, 2)
-        self.chk_arcs = QCheckBox("Draw arcs of layers added with arcs")
+        self.chk_arcs = QCheckBox("Draw arcs")
         self.chk_arcs.setChecked(B.arcs_drawn())
-        self.chk_arcs.setToolTip("Off: every layer is drawn with the ArcGIS densified shape (fastest).")
         grid.addWidget(self.chk_arcs, 3, 0, 1, 3)
         ctype, cval = B.curve_tolerance()
         self.curve_type = QComboBox()
-        self.curve_type.addItem("max angle (degrees)", "angle")
-        self.curve_type.addItem("max distance from arc (m)", "distance")
+        self.curve_type.addItem("max angle (deg)", "angle")
+        self.curve_type.addItem("max distance (m)", "distance")
         self.curve_type.setCurrentIndex(0 if ctype == "angle" else 1)
         self.curve_val = QDoubleSpinBox()
         self.curve_val.setDecimals(3)
         self.curve_val.setRange(0.001, 90.0)
         self.curve_val.setValue(cval)
-        grid.addWidget(QLabel("Arc segmentation (layers added with \"segmented by the plugin\"):"), 4, 0)
+        grid.addWidget(QLabel("Arc segments:"), 4, 0)
         grid.addWidget(self.curve_type, 4, 1)
         grid.addWidget(self.curve_val, 4, 2)
         grid.setColumnStretch(3, 1)
@@ -260,14 +209,9 @@ class AddLayerDialog(QDialog):
         lay.addStretch(1)
         btns = QHBoxLayout()
         self.btn_fast = QPushButton("Fastest settings")
-        self.btn_fast.setToolTip("Parallel sessions, plain-scan threshold and fast overview set to the fastest "
-                                 "configuration (arcs are left as they are).")
-        self.btn_tune = QPushButton("Tune on current map view")
-        self.btn_tune.setToolTip("Renders the current map view with the table selected in the Layers tab using each "
-                                 "combination of parallel sessions (1/4/8) and fast overview (off/on), and applies "
-                                 "the fastest.")
+        self.btn_test = QPushButton("Run tests")
         btns.addWidget(self.btn_fast)
-        btns.addWidget(self.btn_tune)
+        btns.addWidget(self.btn_test)
         btns.addStretch(1)
         lay.addLayout(btns)
 
@@ -285,7 +229,7 @@ class AddLayerDialog(QDialog):
         self.curve_val.valueChanged.connect(
             lambda v: (B.set_curve_tolerance(self.curve_type.currentData(), v), self._changed()))
         self.btn_fast.clicked.connect(self.apply_fastest)
-        self.btn_tune.clicked.connect(self.tune)
+        self.btn_test.clicked.connect(self.run_tests)
         return w
 
     def _changed(self):
@@ -298,12 +242,9 @@ class AddLayerDialog(QDialog):
         lay = QVBoxLayout(w)
         row = QHBoxLayout()
         self.sch_search = QLineEdit()
-        self.sch_search.setPlaceholderText("filter feature classes, tables and domains by name")
-        row.addWidget(QLabel("Search:"))
+        self.sch_search.setPlaceholderText("Search")
         row.addWidget(self.sch_search, 1)
         self.btn_sch_refresh = QPushButton("Refresh")
-        self.btn_sch_refresh.setToolTip("Read the scheme from the database again (also done each time a project "
-                                        "is opened).")
         row.addWidget(self.btn_sch_refresh)
         lay.addLayout(row)
         split = QSplitter(C.qenum(Qt, "Orientation", "Horizontal"))
@@ -315,8 +256,7 @@ class AddLayerDialog(QDialog):
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
-        self.sch_title = QLabel("Select a feature class or table: its fields (rows), subtypes (columns) and the "
-                                "domain of each field in each subtype. Click a domain to see its coded values.")
+        self.sch_title = QLabel("")
         self.sch_title.setWordWrap(True)
         tl.addWidget(self.sch_title)
         self.sch_grid = QTableWidget()
@@ -511,9 +451,7 @@ class AddLayerDialog(QDialog):
             ts.subtype_field, len(ts.subtypes),
             (" | Default Subtype: %s - %s" % (ts.default_subtype, dflt)) if dflt is not None else "")
             if ts.subtypes else "No Subtypes")
-        self.sch_title.setText("%s%s | Fields: %d | %s\nDomain of each field (rows) in each subtype (columns); "
-                               "click a domain to see its values." % ((kind + " ") if kind else "", name,
-                                                                      len(ts.fields), sub))
+        self.sch_title.setText("%s%s | Fields: %d | %s" % ((kind + " ") if kind else "", name, len(ts.fields), sub))
 
     def _sch_cell(self, r, c):
         it = self.sch_grid.item(r, c)
@@ -552,65 +490,10 @@ class AddLayerDialog(QDialog):
         self.dom_title.setText(" | ".join(parts))
 
     # ------------------------------------------------------------------
-    def tune(self):
-        """Measure real renders of the current map view and apply the fastest parallel / overview combination."""
-        items = self._selected()
-        if not items or self.iface is None:
-            self.status.setText("Select the table you are looking at on the map, then press Tune.")
-            return
-        from time import perf_counter as pc
-        from qgis.core import QgsMapSettings, QgsMapRendererSequentialJob
-        it = items[0]
-        out = []
-        best = None
-        old = (B.parallel_degree(), B.overview_enabled())
-        try:
-            with _Busy():
-                layer = self._make_layer(it)
-                if not layer.isValid():
-                    raise RuntimeError(LAST_ERRORS.get("%s.%s" % (it.text(0), it.text(1)), "layer invalid"))
-                ms0 = self.iface.mapCanvas().mapSettings()
-
-                def render():
-                    ms = QgsMapSettings(ms0)
-                    ms.setLayers([layer])
-                    job = QgsMapRendererSequentialJob(ms)
-                    t = pc()
-                    job.start()
-                    job.waitForFinished()
-                    return pc() - t
-
-                render()                                   # warm-up: connections, Oracle cache
-                for par in (1, 4, 8):
-                    for ov in (False, True):
-                        B.set_parallel_degree(par)
-                        B.set_overview(ov)
-                        dt = min(render(), render())       # best of two
-                        out.append("parallel %-2d overview %-3s : %.2fs" % (par, "on" if ov else "off", dt))
-                        if best is None or dt < best[0]:
-                            best = (dt, par, ov)
-                        QApplication.processEvents()
-        except Exception as e:
-            out.append("ERROR: %s" % e)
-            C.log(traceback.format_exc(), "critical")
-        if best is None:
-            B.set_parallel_degree(old[0])
-            B.set_overview(old[1])
-        else:
-            B.set_parallel_degree(best[1])
-            B.set_overview(best[2])
-            self.parallel.setValue(best[1])
-            self.chk_ov.setChecked(best[2])
-            out.append("")
-            out.append("APPLIED: parallel %d, overview %s (%.2fs)" % (best[1], "on" if best[2] else "off", best[0]))
-        text = "\n".join(out)
-        C.log("Tune %s.%s\n%s" % (it.text(0), it.text(1), text))
-        show_text(self, "ST Geometry Provider - tune", text)
-
     def run_tests(self):
         items = self._selected()
         if not items:
-            self.status.setText("Select a table, then press Run tests.")
+            self.status.setText("Select a table in Layers first.")
             return
         it = items[0]
         from . import selftest
@@ -775,250 +658,3 @@ class AddLayerDialog(QDialog):
             show_text(self, "ST Geometry Provider - failed layers", "\n".join(failed))
 
     # ------------------------------------------------------------------
-    def benchmark(self):
-        """Split the cost of reading the current map view into: Oracle index, Oracle+network,
-        Esri st_asbinary, Python WKB decode, provider feature building, and QGIS rendering."""
-        items = self._selected()
-        if not items:
-            self.status.setText("Select a table first (the one you are looking at on the map).")
-            return
-        it = items[0]
-        out = []
-        CAP = 300000
-
-        def p(*a):
-            out.append(" | ".join(str(x) for x in a))
-
-        from time import perf_counter as pc
-        from qgis.core import (QgsCoordinateTransform, QgsGeometry, QgsMapSettings, QgsMapRendererSequentialJob)
-        from qgis.PyQt.QtCore import QByteArray
-        old_par = B.parallel_degree()
-        old_timing = B.timing_enabled()
-        conn = None
-        view_rows = 0
-        try:
-            with _Busy():
-                layer = self._make_layer(it)
-                if not layer.isValid():
-                    p("layer invalid", LAST_ERRORS.get("%s.%s" % (it.text(0), it.text(1)), "see log"))
-                    raise RuntimeError("layer invalid")
-                u = QgsDataSourceUri(layer.dataProvider().dataSourceUri())
-                owner, table, geom, key = u.schema(), u.table(), u.geometryColumn(), u.keyColumn()
-                if not key:
-                    raise RuntimeError("key column not detected")
-                rel = '"%s"."%s"' % (owner, table)
-                g, k = 't."%s"' % geom, 't."%s"' % key
-                canvas = self.iface.mapCanvas()
-                ms0 = canvas.mapSettings()
-                ct = QgsCoordinateTransform(ms0.destinationCrs(), layer.crs(), QgsProject.instance())
-                view = ct.transformBoundingBox(canvas.extent())
-                lext = layer.extent()
-                p("B0 view/layer area %.4f" % ((view.width() * view.height()) / max(1e-30, lext.width() * lext.height())),
-                  "layer extent ok", (not lext.isNull()) and lext.width() > 0 and lext.height() > 0,
-                  "view contains layer extent", view.contains(lext))
-                be = B.get_backend(self._conn_uri())
-                p("driver", be.kind)
-                conn = be.acquire()
-                prm = {"x1": view.xMinimum(), "y1": view.yMinimum(), "x2": view.xMaximum(), "y2": view.yMaximum()}
-                W = " WHERE sde.st_envintersects(%s, :x1, :y1, :x2, :y2) = 1" % g
-
-                WS = (" WHERE %s.minx <= :x2 AND %s.maxx >= :x1 AND %s.miny <= :y2 AND %s.maxy >= :y1"
-                      % (g, g, g, g))
-                for label, w in (("B1 index count (cap 200k)", W), ("B1b plain-scan count (cap 200k)", WS)):
-                    try:
-                        t = pc()
-                        n = conn.fetchone("SELECT COUNT(*) FROM (SELECT 1 FROM %s t%s AND ROWNUM <= 200000)"
-                                          % (rel, w), prm)[0]
-                        p(label, n, "%.2fs" % (pc() - t))
-                        view_rows = n
-                    except Exception as e:
-                        p(label, "ERR", str(e)[:120])
-                if "ROWNUM" not in W:
-                    W = W + " AND ROWNUM <= %d" % CAP
-
-                def read(label, sql, keep=False):
-                    t = pc()
-                    rows = conn.query(sql, prm)
-                    cnt = nbytes = 0
-                    kept = []
-                    try:
-                        for r in rows:
-                            cnt += 1
-                            b = r[-1]
-                            if b is not None and not isinstance(b, (int, float)):
-                                nbytes += len(b)
-                            if keep:
-                                kept.append(b)
-                            if cnt >= CAP:
-                                break
-                    finally:
-                        rows.close()
-                    p(label, "rows", cnt, "MB %.1f" % (nbytes / 1048576.0), "%.2fs" % (pc() - t))
-                    return kept
-
-                def safe(label, sql, keep=False):
-                    try:
-                        return read(label, sql, keep)
-                    except Exception as e:
-                        p(label, "ERR", str(e)[:120])
-                        return []
-
-                safe("B2 keys only", "SELECT %s FROM %s t%s" % (k, rel, W))
-                safe("B3 raw Esri blob", "SELECT %s, %s.points FROM %s t%s" % (k, g, rel, W))
-                try:
-                    from .provider import DECODERS
-                    dec = DECODERS.get("%s.%s" % (owner, table))
-                    if dec is None:
-                        p("B3b local decoder", "not active for this layer (see Log Messages)")
-                    else:
-                        t = pc()
-                        raw = conn.fetchall("SELECT %s.entity, %s.numpts, %s.area, %s.points FROM %s t%s"
-                                            % (g, g, g, g, rel, W), prm)
-                        t_fetch = pc() - t
-                        t = pc()
-                        okn = fb = 0
-                        for ent, npts, area, pts in raw:
-                            gg = dec.geometry(ent, npts, area, pts) if (ent is not None and int(ent) in dec.entities) else None
-                            if gg is None:
-                                fb += 1
-                            else:
-                                okn += 1
-                        p("B3b local decoder", "rows", len(raw), "fetch %.2fs" % t_fetch, "decode %.2fs" % (pc() - t),
-                          "decoded", okn, "server-needed", fb)
-                        del raw
-                except Exception as e:
-                    p("B3b local decoder", "ERR", str(e)[:120])
-                wkbs = safe("B4 st_asbinary", "SELECT %s, sde.st_asbinary(%s) FROM %s t%s" % (k, g, rel, W), keep=True)
-                conn.close()
-                conn = None
-
-                t = pc()
-                ok = 0
-                for b in wkbs:
-                    if b:
-                        gg = QgsGeometry()
-                        gg.fromWkb(QByteArray(b if isinstance(b, bytes) else bytes(b)))
-                        ok += 1
-                p("B5 python WKB decode", ok, "%.2fs" % (pc() - t))
-                del wkbs
-
-                B.set_timing(False)
-                for par in (1, 4):
-                    B.set_parallel_degree(par)
-                    t = pc()
-                    cnt = 0
-                    f = QgsFeature()
-                    itr = layer.getFeatures(QgsFeatureRequest().setFilterRect(view))
-                    while itr.nextFeature(f):
-                        cnt += 1
-                        if cnt >= CAP:
-                            break
-                    itr.close()
-                    p("B6 provider features parallel=%d" % par, cnt, "%.2fs" % (pc() - t))
-
-                for par in (1, 4):
-                    if view_rows >= 200000:
-                        p("B7 full render skipped (>200k features in view; zoom in and rerun)")
-                        break
-                    B.set_parallel_degree(par)
-                    ms = QgsMapSettings()
-                    ms.setLayers([layer])
-                    ms.setDestinationCrs(ms0.destinationCrs())
-                    ms.setExtent(canvas.extent())
-                    ms.setOutputSize(canvas.size())
-                    job = QgsMapRendererSequentialJob(ms)
-                    t = pc()
-                    job.start()
-                    job.waitForFinished()
-                    p("B7 full render parallel=%d" % par, "%.2fs" % (pc() - t))
-        except Exception as e:
-            p("ERROR", e)
-            C.log(traceback.format_exc(), "critical")
-        finally:
-            if conn is not None:
-                conn.close()
-            B.set_parallel_degree(old_par)
-            B.set_timing(old_timing)
-        text = "\n".join(out)
-        C.log("Benchmark %s.%s\n%s" % (it.text(0), it.text(1), text))
-        show_text(self, "ST Geometry Provider - benchmark", text)
-
-    def diagnostics(self):
-        items = self._selected()
-        if not items:
-            self.status.setText("Select a table first.")
-            return
-        it = items[0]
-        out = []
-
-        def p(*a):
-            out.append(" | ".join(str(x) for x in a))
-
-        try:
-            with _Busy():
-                t0 = time.time()
-                be = B.get_backend(self._conn_uri())
-                p("driver", be.kind, "%.2fs" % (time.time() - t0))
-                try:
-                    import oracledb
-                    p("oracledb", oracledb.__version__, "thin" if oracledb.is_thin_mode() else "thick")
-                except Exception:
-                    p("oracledb", "not available")
-                t0 = time.time()
-                layer = self._make_layer(it)
-                p("layer valid", layer.isValid(), "%.2fs" % (time.time() - t0))
-                if not layer.isValid():
-                    p("error", LAST_ERRORS.get("%s.%s" % (it.text(0), it.text(1)), "see log"))
-                else:
-                    pr = layer.dataProvider()
-                    from qgis.core import QgsWkbTypes
-                    p("type", QgsWkbTypes.displayString(layer.wkbType()), "crs", layer.crs().authid() or "custom",
-                      "fields", layer.fields().count())
-                    ext = layer.extent()
-                    p("extent valid", not ext.isNull())
-                    t0 = time.time()
-                    p("count", pr.featureCount(), "%.2fs" % (time.time() - t0))
-
-                    def run(label, req, maxn=None):
-                        t0 = time.time()
-                        n = ng = 0
-                        f = QgsFeature()
-                        itr = layer.getFeatures(req)
-                        while itr.nextFeature(f):
-                            n += 1
-                            if f.hasGeometry():
-                                ng += 1
-                            if maxn and n >= maxn:
-                                break
-                        itr.close()
-                        p(label, "rows", n, "with geom", ng, "%.2fs" % (time.time() - t0))
-
-                    nogeom = C.FLAG_NO_GEOMETRY
-                    r1 = QgsFeatureRequest()
-                    if nogeom is not None:
-                        r1.setFlags(nogeom)
-                    r1.setLimit(2000)
-                    run("attrs 2000", r1)
-                    r2 = QgsFeatureRequest()
-                    r2.setLimit(2000)
-                    run("geom 2000", r2)
-                    r2b = QgsFeatureRequest()
-                    run("geom ALL (parallel=%d)" % B.parallel_degree(), r2b, 200000)
-                    if not ext.isNull():
-                        cx, cy = ext.center().x(), ext.center().y()
-                        hw, hh = ext.width() / 20.0, ext.height() / 20.0
-                        r3 = QgsFeatureRequest()
-                        r3.setFilterRect(QgsRectangle(cx - hw, cy - hh, cx + hw, cy + hh))
-                        run("bbox 10%", r3, 100000)
-                    if layer.fields().count():
-                        fname = layer.fields().at(0).name()
-                        r4 = QgsFeatureRequest()
-                        r4.setFilterExpression('"%s" IS NOT NULL' % fname)
-                        r4.setLimit(500)
-                        run("expr 500", r4)
-        except Exception as e:
-            p("ERROR", e)
-            C.log(traceback.format_exc(), "critical")
-        text = "\n".join(out)
-        C.log("Diagnostics %s.%s\n%s" % (it.text(0), it.text(1), text))
-        show_text(self, "ST Geometry Provider - diagnostics", text)
