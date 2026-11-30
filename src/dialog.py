@@ -115,6 +115,7 @@ class AddLayerDialog(QDialog):
         if self.conn_combo.count() == 0:
             self.status.setText("No connections: fill connections.json in the plugin folder, "
                                 "or create one in Browser > Oracle > New Connection.")
+        self._select_last_connection()
         self.conn_combo.currentIndexChanged.connect(self._conn_changed)
         self.tabs.currentChanged.connect(self._tab_changed)
 
@@ -350,7 +351,34 @@ class AddLayerDialog(QDialog):
         if i == 2:
             self.load_scheme()
 
+    _LAST_CONN = "stgeometry/last_connection"
+
+    def _select_last_connection(self):
+        """Open on the connection used last time (if it still exists), else the first one."""
+        try:
+            from qgis.core import QgsSettings
+            last = str(QgsSettings().value(self._LAST_CONN, "") or "")
+        except Exception:
+            last = ""
+        if "\t" not in last:
+            return
+        kind, name = last.split("\t", 1)
+        for i in range(self.conn_combo.count()):
+            d = self.conn_combo.itemData(i)
+            if isinstance(d, (tuple, list)) and len(d) == 2 and d[0] == kind and d[1] == name:
+                self.conn_combo.setCurrentIndex(i)
+                return
+
+    def _remember_connection(self):
+        try:
+            from qgis.core import QgsSettings
+            kind, name = self._conn()
+            QgsSettings().setValue(self._LAST_CONN, "%s\t%s" % (kind, name))
+        except Exception:
+            pass
+
     def _conn_changed(self, *_):
+        self._remember_connection()
         self.tree.clear()
         if self.tabs.currentIndex() == 2:
             self.load_scheme()

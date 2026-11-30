@@ -168,6 +168,25 @@ check("corrupt saved settings: 'Fastest settings' repairs them",
 QgsSettings().setValue("stgeometry/arcs", "1")
 
 
+# --- the window opens on the connection used last time
+_cfg, _ora = B.config_connection_names, B.oracle_connection_names
+B.config_connection_names = lambda: ["Alpha", "Beta"]
+B.oracle_connection_names = lambda: ["Qconn"]
+QgsSettings().remove("stgeometry/last_connection")
+d1 = DL.AddLayerDialog(Iface())
+check("no connection used yet: first one selected", d1.conn_combo.currentData() == ("cfg", "Alpha"))
+d1.conn_combo.setCurrentIndex(2)
+d2 = DL.AddLayerDialog(Iface())
+check("next time the window opens on the connection chosen last", tuple(d2.conn_combo.currentData()) == ("qgis", "Qconn")
+      and d2.tree.topLevelItemCount() == 0, str(d2.conn_combo.currentData()))
+d2.conn_combo.setCurrentIndex(1)
+B.config_connection_names = lambda: ["Alpha"]          # "Beta" removed from connections.json meanwhile
+d3 = DL.AddLayerDialog(Iface())
+check("remembered connection no longer exists: first one selected, no error",
+      tuple(d3.conn_combo.currentData()) == ("cfg", "Alpha"))
+B.config_connection_names, B.oracle_connection_names = _cfg, _ora
+QgsSettings().remove("stgeometry/last_connection")
+
 # --- any machine: without python-oracledb (Qt OCI driver) parallel sessions are skipped safely
 class NoThreads(FakeBackend):
     threaded = False

@@ -489,7 +489,7 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 ## 20. The dialog (1.7) and the defaults
 
-*Add ST_Geometry Layer(s)…* opens one window with the connection on top and three tabs.
+*Add ST_Geometry Layer(s)…* opens one window with the connection on top and three tabs. The connection list shows every connection of `connections.json` (marked `[connections.json]`) and then the QGIS Oracle connections; the window opens on the one used last time. Each layer stores its own connection, so a project can mix connections.
 
 **Layers** - *List tables*, search, the table list, *Add selected layer(s)*, *Run tests* and *More* (Diagnostics, Benchmark). The options below are fixed for each layer when it is added:
 

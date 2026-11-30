@@ -7,6 +7,7 @@
   - **General settings** - applied at once to every ST Geometry layer in the project (redrawn): parallel sessions, plain scan above **% of the table** (was a row count), fast overview + pixel size, **draw arcs** on/off for all layers, arc segmentation tolerance. *Fastest settings*, *Tune on current map view*.
   - **Scheme** - the geodatabase in ArcGIS terms: Feature Classes, Tables and Domains, read from the XML in `SDE.GDB_ITEMS`. A feature class shows its Subtype Field, Default Subtype and fields (rows) × subtypes (columns) with the domain in each cell; a domain shows Domain Type, Description, Field Type, Split / Merge Policy and its Code / Description list (or Minimum / Maximum Value). Read again each time a project is opened.
 - **No longer user choices** (fixed defaults; values saved by older versions are ignored, *Fastest settings* removes them): driver Auto (python-oracledb, fallback Qt OCI), local decoder, timing log off, geometry type auto, domain/subtype descriptions on, exact extent on, no `_DESC` fields.
+- The window opens on the **connection used last time** (if it still exists; otherwise the first one).
 - **Versioned view always used when it exists** - the layer name ends with **EVW**; tables without one are read directly.
 - Layer name gets *(lines)* / *(points)* only when the polygons are really loaded that way.
 
