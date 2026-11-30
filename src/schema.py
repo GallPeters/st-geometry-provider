@@ -10,9 +10,31 @@ cached per connection until the next project is opened or closed (data is live: 
 
 from . import domains as DOM
 
-KIND_FC, KIND_TABLE, KIND_DOMAIN = "Feature class", "Table", "Domain"
-_TYPES = {"Feature Class": KIND_FC, "Table": KIND_TABLE, "Coded Value Domain": KIND_DOMAIN,
-          "Range Domain": KIND_DOMAIN}
+# ArcGIS item types (as in SDE.GDB_ITEMTYPES and the Catalog)
+KIND_FC, KIND_TABLE = "Feature Class", "Table"
+KIND_CODED, KIND_RANGE = "Coded Value Domain", "Range Domain"
+KIND_DOMAIN = "Domain"                     # either kind of domain (used for grouping)
+_TYPES = {KIND_FC: KIND_FC, KIND_TABLE: KIND_TABLE, KIND_CODED: KIND_CODED, KIND_RANGE: KIND_RANGE}
+
+# ArcGIS names of field types and domain policies
+FIELD_TYPES = {"SmallInteger": "Short Integer", "Integer": "Long Integer", "BigInteger": "Big Integer",
+               "Single": "Float", "Double": "Double", "String": "Text", "Date": "Date", "DateOnly": "Date Only",
+               "TimeOnly": "Time Only", "TimestampOffset": "Timestamp Offset", "OID": "Object ID",
+               "Geometry": "Geometry", "Blob": "Blob", "Raster": "Raster", "GUID": "Guid",
+               "GlobalID": "Global ID", "XML": "XML"}
+SPLIT = {"esriSPTDefaultValue": "Default Value", "esriSPTDuplicate": "Duplicate",
+         "esriSPTGeometryRatio": "Geometry Ratio"}
+MERGE = {"esriMPTDefaultValue": "Default Value", "esriMPTSumValues": "Sum Values",
+         "esriMPTAreaWeighted": "Area Weighted"}
+
+
+def is_domain(kind):
+    return kind in (KIND_CODED, KIND_RANGE, KIND_DOMAIN)
+
+
+def field_type(t):
+    t = str(t or "").replace("esriFieldType", "")
+    return FIELD_TYPES.get(t, t)
 
 _CACHE = {}          # (backend id, what, name) -> result
 GENERATION = [0]     # bumped whenever the cache is cleared (the dialog reloads what it shows)
@@ -42,11 +64,11 @@ def list_items(conn, cache_id=None):
             out = []
             for n, x in DOM._fetch_xml(conn, "i.definition IS NOT NULL", {}, {}):
                 tag = DOM._root_tag(x)[0] or ""
-                kind = (KIND_DOMAIN if "Domain" in tag else KIND_FC if "FeatureClass" in tag
-                        else KIND_TABLE if "TableInfo" in tag else None)
+                kind = (KIND_CODED if "CodedValue" in tag else KIND_RANGE if "Range" in tag
+                        else KIND_FC if "FeatureClass" in tag else KIND_TABLE if "TableInfo" in tag else None)
                 if kind and n:
                     out.append((str(n), kind))
-        order = {KIND_FC: 0, KIND_TABLE: 1, KIND_DOMAIN: 2}
+        order = {KIND_FC: 0, KIND_TABLE: 1, KIND_CODED: 2, KIND_RANGE: 2}
         return sorted(out, key=lambda r: (order.get(r[1], 3), r[0].upper()))
     return _cached((cache_id, "items", None), read)
 
@@ -72,7 +94,7 @@ def _fields(root):
             continue
         seen.add(n.upper())
         t = DOM._text(fi, "FieldType") or DOM._text(fi, "Type")
-        out.append((n, DOM._text(fi, "AliasName"), t.replace("esriFieldType", ""),
+        out.append((n, DOM._text(fi, "AliasName"), field_type(t),
                     DOM._text(fi, "DomainName") or DOM._first_desc_text(fi, "DomainName")))
     return out
 
@@ -114,11 +136,13 @@ def table_scheme(conn, name, cache_id=None):
 
 
 class DomainScheme(object):
-    """kind 'coded' (values: [(code, description)]) or 'range' (values: [('min', v), ('max', v)])."""
+    """kind 'coded' (values: [(code, description)]) or 'range' (values: [('Minimum Value', v),
+    ('Maximum Value', v)]); domain_type, field_type, split / merge policy in ArcGIS words."""
 
-    def __init__(self, name, kind, description, field_type, values):
+    def __init__(self, name, kind, description, field_type, values, split="", merge=""):
         self.name, self.kind, self.description = name, kind, description
-        self.field_type, self.values = field_type, values
+        self.field_type, self.values, self.split, self.merge = field_type, values, split, merge
+        self.domain_type = {"coded": KIND_CODED, "range": KIND_RANGE}.get(kind, kind)
 
 
 def domain_scheme(conn, name, cache_id=None):
@@ -127,12 +151,15 @@ def domain_scheme(conn, name, cache_id=None):
         root = DOM._xml(x)
         tag = DOM._ln(root.tag)
         desc = DOM._text(root, "Description")
-        ftype = DOM._text(root, "FieldType").replace("esriFieldType", "")
+        ftype = field_type(DOM._text(root, "FieldType"))
+        sp = DOM._text(root, "SplitPolicy")
+        mp = DOM._text(root, "MergePolicy")
+        sp, mp = SPLIT.get(sp, sp), MERGE.get(mp, mp)
         if "CodedValue" in tag:
             vals = [(DOM._text(cv, "Code"), DOM._text(cv, "Name")) for cv in DOM._iter(root, "CodedValue")]
-            return DomainScheme(name, "coded", desc, ftype, vals)
+            return DomainScheme(name, "coded", desc, ftype, vals, sp, mp)
         if "Range" in tag:
-            return DomainScheme(name, "range", desc, ftype,
-                                [("min", DOM._text(root, "MinValue")), ("max", DOM._text(root, "MaxValue"))])
-        return DomainScheme(name, tag, desc, ftype, [])
+            return DomainScheme(name, "range", desc, ftype, [("Minimum Value", DOM._text(root, "MinValue")),
+                                                             ("Maximum Value", DOM._text(root, "MaxValue"))], sp, mp)
+        return DomainScheme(name, tag, desc, ftype, [], sp, mp)
     return _cached((cache_id, "domain", name.upper()), read)

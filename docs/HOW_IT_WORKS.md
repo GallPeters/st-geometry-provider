@@ -511,7 +511,7 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 *Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions.
 
-**Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too): every feature class, table and domain. Click a feature class or table to see a grid with its **fields as rows and subtypes as columns** (`code - name`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see its codes and descriptions (or min/max of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*).
+**Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*).
 
 **Fixed (not in the dialog):**
 

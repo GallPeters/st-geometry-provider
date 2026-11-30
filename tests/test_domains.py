@@ -409,24 +409,42 @@ def q_scheme(self, sql, params=None, arraysize=1000):
 
 FakeConn.query = q_scheme
 from src import schema as SCHM
+from qgis.PyQt.QtCore import Qt
+
+
+def sch_names():
+    """{item: (folder, ArcGIS item type)}"""
+    out = {}
+    for i in range(sd.sch_items.topLevelItemCount()):
+        g = sd.sch_items.topLevelItem(i)
+        for k in range(g.childCount()):
+            c = g.child(k)
+            out[c.text(0)] = (g.text(0).split(" (")[0], c.data(0, Qt.ItemDataRole.UserRole))
+    return out
+
+
 from src import valuemaps as VM
 VM.connect_project()
 sd = DL.AddLayerDialog(None)
 if sd.conn_combo.count() == 0:
     sd.conn_combo.addItem("X   [connections.json]", ("cfg", "X"))
 sd.tabs.setCurrentIndex(2)
-names = {sd.sch_items.topLevelItem(i).text(0): sd.sch_items.topLevelItem(i).text(1)
-         for i in range(sd.sch_items.topLevelItemCount())}
-check("Scheme: feature classes, tables and domains listed (other item types left out)",
-      names.get("GIS.BLDG") == "Feature class" and names.get("HeightRange") == "Domain" and "LU_Res" in names
-      and "Topo1" not in names and sd.sch_items.topLevelItem(0).text(0) == "GIS.BLDG", str(names))
+names = sch_names()
+check("Scheme: grouped as Feature Classes / Tables / Domains with ArcGIS item types (others left out)",
+      names.get("GIS.BLDG") == ("Feature Classes", "Feature Class")
+      and names.get("HeightRange") == ("Domains", "Range Domain")
+      and names.get("LU_Res") == ("Domains", "Coded Value Domain") and "Topo1" not in names
+      and sd.sch_items.topLevelItem(0).text(0) == "Feature Classes (1)" and sd.sch_items.headerItem().text(0) == "Geodatabase",
+      str(names))
 
 
 def open_item(name):
     for i in range(sd.sch_items.topLevelItemCount()):
-        if sd.sch_items.topLevelItem(i).text(0) == name:
-            sd.sch_items.setCurrentItem(sd.sch_items.topLevelItem(i))
-            return
+        g = sd.sch_items.topLevelItem(i)
+        for k in range(g.childCount()):
+            if g.child(k).text(0) == name:
+                sd.sch_items.setCurrentItem(g.child(k))
+                return
 
 
 def grid():
@@ -439,22 +457,28 @@ def grid():
 
 open_item("GIS.BLDG")
 heads, rows = grid()
-check("Scheme: fields = rows, subtypes = columns ('code - name')",
-      heads == ["1 - Residential", "2 - Commercial", "3 - Industrial"]
+check("Scheme: fields = rows, subtypes = columns ('code - name', default subtype marked)",
+      heads == ["1 - Residential (Default)", "2 - Commercial", "3 - Industrial"]
+      and "Subtype Field: SUBTYPE" in sd.sch_title.text() and "Default Subtype: 1 - Residential" in sd.sch_title.text()
       and list(rows) == ["OBJECTID", "NAME", "SUBTYPE", "LANDUSE", "ZONE"], "%s %s" % (heads, list(rows)))
 check("Scheme: cell = domain of the field in that subtype (default domain where the subtype has none)",
       rows["LANDUSE"] == ["LU_Res", "LU_Com", "LU_Default"] and rows["ZONE"] == ["ZoneDom"] * 3
-      and rows["NAME"] == ["", "", ""] and rows["SUBTYPE"][0] == "(subtype field)", str(rows))
+      and rows["NAME"] == ["", "", ""] and rows["SUBTYPE"][0] == "(Subtype Field)", str(rows))
 sd._sch_cell(3, 1)                                  # LANDUSE x Commercial
 dg = sd.dom_grid
 vals = [(dg.item(r, 0).text(), dg.item(r, 1).text()) for r in range(dg.rowCount())]
 check("Scheme: clicking a domain lists its codes and descriptions",
-      vals == [("0", "Com-0"), ("1", "Com-1"), ("2", "Com-2"), ("3", "Com-3")] and "LU_Com" in sd.dom_title.text(),
+      vals == [("0", "Com-0"), ("1", "Com-1"), ("2", "Com-2"), ("3", "Com-3")]
+      and "Domain: LU_Com" in sd.dom_title.text() and "Domain Type: Coded Value Domain" in sd.dom_title.text()
+      and "Field Type: Short Integer" in sd.dom_title.text() and "Split Policy: Duplicate" in sd.dom_title.text()
+      and "Merge Policy: Default Value" in sd.dom_title.text()
+      and [dg.horizontalHeaderItem(c).text() for c in range(2)] == ["Code", "Description"],
       "%s | %s" % (vals, sd.dom_title.text()))
 open_item("HeightRange")
 vals = [(dg.item(r, 0).text(), dg.item(r, 1).text()) for r in range(dg.rowCount())]
-check("Scheme: range domain shows min / max", vals == [("min", "0"), ("max", "300")]
-      and "Building height" in sd.dom_title.text(), "%s %s" % (vals, sd.dom_title.text()))
+check("Scheme: range domain shows Minimum / Maximum Value", vals == [("Minimum Value", "0"), ("Maximum Value", "300")]
+      and "Domain Type: Range Domain" in sd.dom_title.text() and "Description: Building height" in sd.dom_title.text()
+      and "Field Type: Double" in sd.dom_title.text(), "%s %s" % (vals, sd.dom_title.text()))
 open_item("LU_Res")
 check("Scheme: a domain picked from the list shows its values", dg.rowCount() == 4 and dg.item(0, 1).text() == "Res-0")
 
@@ -462,6 +486,12 @@ _old_fc2 = FC_XML
 FC_XML = FC_XML.replace("<SubtypeName>Industrial<", "<SubtypeName>Factories<")       # edited in ArcGIS
 open_item("GIS.BLDG")
 check("Scheme: cached while the project stays open", "3 - Industrial" in grid()[0])
+sd.sch_search.setText("lu_")
+vis = [sd.sch_items.topLevelItem(i) for i in range(sd.sch_items.topLevelItemCount())]
+check("Scheme: search filters items, folders without matches hidden",
+      [g.text(0).split(" (")[0] for g in vis if not g.isHidden()] == ["Domains"]
+      and sum(1 for g in vis for k in range(g.childCount()) if not g.child(k).isHidden()) == 3)
+sd.sch_search.setText("")
 QgsProject.instance().clear()                       # a project is opened / closed
 sd.tabs.setCurrentIndex(0)
 sd.tabs.setCurrentIndex(2)
@@ -470,10 +500,10 @@ check("Scheme: read again after a project is opened", "3 - Factories" in grid()[
 FC_XML = _old_fc2
 SCH["itemtypes"] = False                            # no SDE.GDB_ITEMTYPES: kinds from the XML root element
 sd.load_scheme(force=True)
-names = {sd.sch_items.topLevelItem(i).text(0): sd.sch_items.topLevelItem(i).text(1)
-         for i in range(sd.sch_items.topLevelItemCount())}
-check("Scheme without SDE.GDB_ITEMTYPES: kinds told apart by the XML", names.get("GIS.BLDG") == "Feature class"
-      and names.get("HeightRange") == "Domain" and names.get("ZoneDom") == "Domain" and "Topo1" not in names, str(names))
+names = sch_names()
+check("Scheme without SDE.GDB_ITEMTYPES: item types told apart by the XML",
+      names.get("GIS.BLDG") == ("Feature Classes", "Feature Class") and names.get("HeightRange") == ("Domains", "Range Domain")
+      and names.get("ZoneDom") == ("Domains", "Coded Value Domain") and "Topo1" not in names, str(names))
 SCH["itemtypes"] = True
 FakeConn.query = _q_before_scheme
 

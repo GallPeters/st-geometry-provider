@@ -297,7 +297,7 @@ class AddLayerDialog(QDialog):
         lay = QVBoxLayout(w)
         row = QHBoxLayout()
         self.sch_search = QLineEdit()
-        self.sch_search.setPlaceholderText("filter feature classes, tables and domains")
+        self.sch_search.setPlaceholderText("filter feature classes, tables and domains by name")
         row.addWidget(QLabel("Search:"))
         row.addWidget(self.sch_search, 1)
         self.btn_sch_refresh = QPushButton("Refresh")
@@ -307,15 +307,15 @@ class AddLayerDialog(QDialog):
         lay.addLayout(row)
         split = QSplitter(C.qenum(Qt, "Orientation", "Horizontal"))
         self.sch_items = QTreeWidget()
-        self.sch_items.setHeaderLabels(["Name", "Kind"])
-        self.sch_items.setRootIsDecorated(False)
+        self.sch_items.setHeaderLabels(["Geodatabase"])
+        self.sch_items.setRootIsDecorated(True)
         split.addWidget(self.sch_items)
         right = QSplitter(C.qenum(Qt, "Orientation", "Vertical"))
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         self.sch_title = QLabel("Select a feature class or table: its fields (rows), subtypes (columns) and the "
-                                "domain of each field in each subtype. Click a domain to see its values.")
+                                "domain of each field in each subtype. Click a domain to see its coded values.")
         self.sch_title.setWordWrap(True)
         tl.addWidget(self.sch_title)
         self.sch_grid = QTableWidget()
@@ -390,33 +390,54 @@ class AddLayerDialog(QDialog):
             C.log("Scheme not readable: %s\n%s" % (e, traceback.format_exc()), "warning")
             self.status.setText("Scheme not readable: %s" % e)
             return
+        groups = {}
+        role = C.qenum(Qt, "ItemDataRole", "UserRole")
+        for folder in ("Feature Classes", "Tables", "Domains"):
+            g = QTreeWidgetItem([folder])
+            f = g.font(0)
+            f.setBold(True)
+            g.setFont(0, f)
+            self.sch_items.addTopLevelItem(g)
+            groups[folder] = g
         for name, kind in items:
-            self.sch_items.addTopLevelItem(QTreeWidgetItem([name, kind]))
+            folder = ("Domains" if S.is_domain(kind) else "Tables" if kind == S.KIND_TABLE else "Feature Classes")
+            it = QTreeWidgetItem([name])
+            it.setData(0, role, kind)
+            it.setToolTip(0, "%s - %s" % (name, kind))
+            groups[folder].addChild(it)
+        n = {}
+        for folder, g in groups.items():
+            n[folder] = g.childCount()
+            g.setText(0, "%s (%d)" % (folder, g.childCount()))
+            g.setExpanded(True)
+            g.setHidden(g.childCount() == 0)
         self.sch_items.resizeColumnToContents(0)
         self._sch_shown = state
-        n = {}
-        for _, k in items:
-            n[k] = n.get(k, 0) + 1
-        self.status.setText(("Scheme: %s." % ", ".join("%d x %s" % (v, k) for k, v in n.items())) if n
-                            else "Scheme: no feature classes, tables or domains visible.")
+        self.status.setText("Scheme: %s." % ", ".join("%d %s" % (v, k) for k, v in n.items()))
         self._sch_filter()
 
     def _sch_filter(self, *_):
         txt = self.sch_search.text().strip().upper()
         for i in range(self.sch_items.topLevelItemCount()):
-            it = self.sch_items.topLevelItem(i)
-            it.setHidden(bool(txt) and txt not in it.text(0).upper())
+            g = self.sch_items.topLevelItem(i)
+            shown = 0
+            for k in range(g.childCount()):
+                it = g.child(k)
+                it.setHidden(bool(txt) and txt not in it.text(0).upper())
+                shown += 0 if it.isHidden() else 1
+            g.setHidden(shown == 0)
 
     def _sch_open(self, it):
-        if it is None:
+        if it is None or it.parent() is None:          # a folder (Feature Classes / Tables / Domains)
             return
         from . import schema as S
-        if it.text(1) == S.KIND_DOMAIN:
+        kind = it.data(0, C.qenum(Qt, "ItemDataRole", "UserRole"))
+        if S.is_domain(kind):
             self.show_domain(it.text(0))
         else:
-            self.show_table(it.text(0))
+            self.show_table(it.text(0), kind)
 
-    def show_table(self, name):
+    def show_table(self, name, kind=""):
         from . import schema as S
         try:
             with _Busy():
@@ -426,7 +447,8 @@ class AddLayerDialog(QDialog):
             return
         g = self.sch_grid
         g.clear()
-        cols = [(c, "%s - %s" % (c, n)) for c, n in ts.subtypes] or [(None, "Domain")]
+        cols = [(c, "%s - %s%s" % (c, n, " (Default)" if c == ts.default_subtype else "")) for c, n in ts.subtypes] \
+            or [(None, "Domain")]
         g.setColumnCount(len(cols))
         g.setRowCount(len(ts.fields))
         g.setHorizontalHeaderLabels([h for _, h in cols])
@@ -435,12 +457,12 @@ class AddLayerDialog(QDialog):
         for r, (fname, alias, ftype, _d) in enumerate(ts.fields):
             hdr = g.verticalHeaderItem(r)
             if hdr is not None:
-                hdr.setToolTip("%s%s%s" % (fname, (" (%s)" % alias) if alias and alias != fname else "",
-                                           (" - %s" % ftype) if ftype else ""))
+                hdr.setToolTip("Field: %s%s%s" % (fname, ("\nAlias: %s" % alias) if alias else "",
+                                                  ("\nField Type: %s" % ftype) if ftype else ""))
             is_sub = bool(ts.subtype_field) and fname.upper() == ts.subtype_field.upper()
             for c, (code, _h) in enumerate(cols):
                 if is_sub:
-                    item = QTableWidgetItem("(subtype field)")
+                    item = QTableWidgetItem("(Subtype Field)")
                     item.setForeground(QColor("#808080"))
                 else:
                     dn = ts.domain(fname, code)
@@ -450,14 +472,18 @@ class AddLayerDialog(QDialog):
                         f = item.font()
                         f.setUnderline(True)
                         item.setFont(f)
-                        item.setToolTip("Click to see the values of %s" % dn)
+                        item.setToolTip("Domain %s - click to see its values" % dn)
                         item.setData(role, dn)
                 g.setItem(r, c, item)
         g.resizeColumnsToContents()
-        sub = ("subtype field %s, %d subtype(s)%s" % (ts.subtype_field, len(ts.subtypes),
-                                                       (", default %s" % ts.default_subtype) if ts.default_subtype else "")
-               if ts.subtypes else "no subtypes")
-        self.sch_title.setText("%s: %d field(s), %s. Click a domain to see its values." % (name, len(ts.fields), sub))
+        dflt = dict(ts.subtypes).get(ts.default_subtype)
+        sub = ("Subtype Field: %s | Subtypes: %d%s" % (
+            ts.subtype_field, len(ts.subtypes),
+            (" | Default Subtype: %s - %s" % (ts.default_subtype, dflt)) if dflt is not None else "")
+            if ts.subtypes else "No Subtypes")
+        self.sch_title.setText("%s%s | Fields: %d | %s\nDomain of each field (rows) in each subtype (columns); "
+                               "click a domain to see its values." % ((kind + " ") if kind else "", name,
+                                                                      len(ts.fields), sub))
 
     def _sch_cell(self, r, c):
         it = self.sch_grid.item(r, c)
@@ -477,16 +503,23 @@ class AddLayerDialog(QDialog):
         g.clear()
         g.setColumnCount(2)
         g.setRowCount(len(ds.values))
-        g.setHorizontalHeaderLabels(["Code", "Description"] if ds.kind == "coded" else ["", "Value"])
+        g.setHorizontalHeaderLabels(["Code", "Description"] if ds.kind == "coded" else ["Property", "Value"])
         for r, (a, b) in enumerate(ds.values):
             g.setItem(r, 0, QTableWidgetItem(str(a)))
             g.setItem(r, 1, QTableWidgetItem(str(b)))
         g.resizeColumnsToContents()
-        kind = {"coded": "coded values", "range": "range"}.get(ds.kind, ds.kind)
-        self.dom_title.setText("Domain %s (%s%s)%s%s" % (
-            name, kind, (", %s" % ds.field_type) if ds.field_type else "",
-            (" - %s" % ds.description) if ds.description else "",
-            (": %d value(s)" % len(ds.values)) if ds.kind == "coded" else ""))
+        parts = ["Domain: %s" % name, "Domain Type: %s" % ds.domain_type]
+        if ds.description:
+            parts.append("Description: %s" % ds.description)
+        if ds.field_type:
+            parts.append("Field Type: %s" % ds.field_type)
+        if ds.split:
+            parts.append("Split Policy: %s" % ds.split)
+        if ds.merge:
+            parts.append("Merge Policy: %s" % ds.merge)
+        if ds.kind == "coded":
+            parts.append("Coded Values: %d" % len(ds.values))
+        self.dom_title.setText(" | ".join(parts))
 
     # ------------------------------------------------------------------
     def tune(self):
