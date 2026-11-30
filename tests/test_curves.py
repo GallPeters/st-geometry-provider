@@ -189,5 +189,16 @@ B.set_curve_tolerance("angle", 1.0)
 g1s = ls.getFeature(arc_oid).geometry()
 n1 = len(list(g1s.vertices()))
 check("general tolerance: applies to an already loaded 'segmented by the plugin' layer", n1 > n10, "%d vs %d" % (n1, n10))
+# arcs left from another place (e.g. SHAPE changed by a process that did not update the arcs column):
+# never drawn there - the densified shape (where Esri says) is drawn instead
+row = ROWS[arc_oid - 1]
+far = next(o for o in CURVED if abs(ROWS[o - 1]["minx"] - row["minx"]) > 0.01)
+saved = row["cad"]
+row["cad"] = ROWS[far - 1]["cad"]
+gm = la.getFeature(arc_oid).geometry()
+row["cad"] = saved
+check("arcs elsewhere than Esri's shape: densified shape drawn, in its place",
+      "CircularString" not in gm.asWkt(3) and abs(gm.boundingBox().xMinimum() - row["minx"]) < 1e-9,
+      gm.boundingBox().toString(5))
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

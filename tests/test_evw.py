@@ -173,6 +173,71 @@ check("st_transform not available: other-SRID shapes are not drawn (never mispla
       and all(fs[o].hasGeometry() for o in fs if o not in srid_ids and o != bad_id)
       and any("NOT drawn" in l or "not drawn" in l for l in LOG), str([l for l in LOG if "SRID" in l][:1])[:200])
 TRANSFORM_FAILS[0] = False
+
+
+def placed(fs, skip=()):
+    """every feature drawn where Esri says (other-SRID rows: at their converted place)"""
+    want = {r["oid"]: r.get("true_box", (r["minx"],)) for r in EVW}
+    return [o for o, f in fs.items() if o not in skip and f.hasGeometry()
+            and abs(f.geometry().boundingBox().xMinimum() - want[o][0]) > 1e-9]
+
+
+# ---- the same protection without the local decoder (big tables where it could not be verified)
+B.set_decoder_pref("server")
+for par in (1, 4):
+    B.set_parallel_degree(par)
+    LOG.clear()
+    P.BAD_SHAPES.clear()
+    l4 = QgsVectorLayer(uri, "evw4", "stgeometry")
+    fs = {f.id(): f for f in l4.getFeatures()}
+    check("no local decoder, parallel %d: other-SRID edits converted, none in the sea" % par,
+          all(o in fs and fs[o].hasGeometry() for o in srid_ids) and not placed(fs) and len(fs) == len(EVW),
+          "%d misplaced" % len(placed(fs)))
+    check("no local decoder, parallel %d: shape not matching Esri's envelope not drawn" % par,
+          not fs[bad_id].hasGeometry() and P.BAD_SHAPES.get("GIS.BLDG", 0) >= 1
+          and all(fs[o].hasGeometry() for o in fs if o != bad_id))
+B.set_overview(True)
+B.set_parallel_degree(1)
+ov = {f.id(): f for f in l4.getFeatures(req)}
+check("no local decoder + overview: edited buildings where Esri says", not placed(ov, (bad_id,)) and
+      all(o in ov for o in srid_ids))
+B.set_overview(False)
+B.set_decoder_pref("auto")
+
+# ---- versioned view read directly (delta tables not visible to this user): other-SRID shapes never misplaced
+_q_vis = FakeConn.query
+
+
+def _no_delta(self, sql, params=None, arraysize=1000):
+    u = " ".join(sql.split()).upper()
+    if "FROM ALL_TABLES" in u and "TABLE_NAME IN" in u:
+        return FakeRows(["TABLE_NAME"], [])
+    return _q_vis(self, sql, params, arraysize)
+
+
+FakeConn.query = _no_delta
+for dec in ("auto", "server"):
+    for par in (1, 4):
+        B.set_decoder_pref(dec)
+        B.set_parallel_degree(par)
+        LOG.clear()
+        l5 = QgsVectorLayer(uri, "evw5", "stgeometry")
+        SQL_LOG.clear()
+        fs = {f.id(): f for f in l5.getFeatures()}
+        direct = any("read directly" in l for l in LOG) and not any("NOT IN (SELECT" in q for q in SQL_LOG)
+        check("EVW read directly (%s, parallel %d): other-SRID shapes not drawn, all others in place"
+              % ("local decoder" if dec == "auto" else "no local decoder", par),
+              direct and len(fs) == len(EVW) and all(not fs[o].hasGeometry() for o in srid_ids)
+              and not placed(fs) and all(fs[o].hasGeometry() for o in fs if o not in srid_ids and o != bad_id),
+              "direct %s, %d misplaced" % (direct, len(placed(fs))))
+B.set_overview(True)
+ov = {f.id(): f for f in l5.getFeatures(req)}
+check("EVW read directly + overview: nothing in the sea", not placed(ov) and all(
+    not ov[o].hasGeometry() for o in srid_ids if o in ov))
+B.set_overview(False)
+FakeConn.query = _q_vis
+B.set_decoder_pref("auto")
+B.set_parallel_degree(1)
 # Run tests: placement of EDITED features + the short EVW code
 import src.selftest as ST
 from qgis.core import QgsDataSourceUri

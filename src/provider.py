@@ -256,6 +256,13 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.index_max_rows = index_max_rows()
         self.scan_pct = scan_percent()
         self.dec = p._dec if decoder_pref() != "server" else None
+        # allowed difference between a shape and Esri's stored envelope (grid resolution of the layer)
+        if p._dec is not None:
+            self.env_tol = p._dec.env_tol
+        elif p._xyunits:
+            self.env_tol = lambda v, r=16.0 / p._xyunits: r + 1e-9 * abs(v)
+        else:
+            self.env_tol = lambda v: 1e-6 * max(1.0, abs(v))
         self.overview = overview_enabled()
         self.overview_px = overview_pixels()
         arcs = arcs_drawn() and p._curve_mode != "off"          # general setting: draw arcs (live)
@@ -416,51 +423,63 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                 return e
         sel = [s.key_sql] + [s.cols[i].sql for i in real_sel]
         esel = None                                            # select list of the edited-rows part (hybrid EVW)
-        esmall = None                                          # its "sub-cell" test (same SRID only)
+        small_s = small_e = small if self._ov else None        # "sub-cell" test of each part (same SRID only)
+        # Versioned view: a shape written with another SRID (other coordinate system, e.g. by an SQL/ETL
+        # process) would land far away ("in the sea"): converted to the layer's SRID, or not drawn; its
+        # envelope is in the other SRID, so it is never a pixel cell and is not used for checks
+        S = s.evw_srid
+        same = ("%s.srid = %d" % (g, S)) if S is not None else None
+        other = (("sde.st_asbinary(sde.st_transform(%s, %d))" % (g, S)) if s.evw_transform else "NULL") if same else None
         if self._need_geom:
+            # row layout (with or without the local decoder): ... entity, numpts, area, minx, miny, maxx, maxy,
+            # points, wkb - Esri's stored envelope is always read: a shape that does not match it is never drawn
+            env = ["%s.%s" % (g, a) for a in ("minx", "miny", "maxx", "maxy")]
+            direct = bool(same and not s.changed_sql)          # versioned view read directly: guard every row
+            w_other = ("WHEN %s.srid <> %d " % (g, S)) if direct else ""
+            w_small = ("WHEN %s THEN NULL " % small) if self._ov else ""
             if s.dec is not None:
-                sel += ["%s.entity" % g, "%s.numpts" % g, "%s.area" % g,
-                        "%s.minx" % g, "%s.miny" % g, "%s.maxx" % g, "%s.maxy" % g, W("%s.points" % g),
-                        ("CASE WHEN %s THEN NULL WHEN %s.entity IN (%s) THEN NULL ELSE sde.st_asbinary(%s) END"
-                         % (small, g, ",".join(str(e) for e in s.dec.entities), g)) if self._ov else
-                        ("CASE WHEN %s.entity IN (%s) THEN NULL ELSE sde.st_asbinary(%s) END"
-                         % (g, ",".join(str(e) for e in s.dec.entities), g))]
-                if s.changed_sql:
-                    # edited rows (few) come from ArcGIS's delta tables, which other clients may have
-                    # written differently: Esri converts them in the same query - never the local
-                    # decoder, and no per-row fallback round trips; their POINTS blob is not sent
-                    esel = list(sel)
-                    esel[-2] = "NULL"
-                    S = s.evw_srid
-                    if S is None:
-                        esel[-1] = W("sde.st_asbinary(%s)" % g)
-                    else:
-                        # a shape written with another SRID (other coordinate system) would land far away:
-                        # converted to the layer's SRID, or not drawn; its envelope is in the other SRID
-                        same = "%s.srid = %d" % (g, S)
-                        other = ("sde.st_asbinary(sde.st_transform(%s, %d))" % (g, S)) if s.evw_transform else "NULL"
-                        esmall = "%s AND %s" % (small, same) if self._ov else None
-                        esel[-1] = "CASE %sWHEN %s THEN sde.st_asbinary(%s) ELSE %s END" % (
-                            ("WHEN %s THEN NULL " % esmall) if esmall else "", same, g, other)
-                        for j, a in zip(range(-6, -2), ("minx", "miny", "maxx", "maxy")):
-                            esel[j] = "CASE WHEN %s THEN %s.%s END" % (same, g, a)
-            else:
-                sel.append(W("sde.st_asbinary(%s)" % g))
+                head = ["%s.entity" % g, "%s.numpts" % g, "%s.area" % g]
+                w_ent = "WHEN %s.entity IN (%s) THEN NULL " % (g, ",".join(str(e) for e in s.dec.entities))
+                pts = ("CASE %s%sELSE %s.points END" % (w_other and w_other + "THEN NULL ", w_small, g)
+                       if (w_other or w_small) else "%s.points" % g)
+            else:                                              # no local decoder: Esri converts every shape
+                head, pts, w_ent = ["NULL", "NULL", "NULL"], "NULL", ""
+            whens = (w_other and w_other + "THEN %s " % other) + w_small + w_ent
+            wkb = ("CASE %sELSE sde.st_asbinary(%s) END" % (whens, g)) if whens else "sde.st_asbinary(%s)" % g
+            if direct:
+                small_s = ("%s AND %s" % (small, same)) if self._ov else None
+                env = ["CASE WHEN %s THEN %s END" % (same, e) for e in env]
+            sel += head + env + [pts, wkb]
+            env = ["%s.%s" % (g, a) for a in ("minx", "miny", "maxx", "maxy")]
+            if s.changed_sql:
+                # edited rows (few) come from ArcGIS's delta tables, which other clients may have
+                # written differently: Esri converts them in the same query - never the local
+                # decoder, and no per-row fallback round trips; their POINTS blob is not sent
+                esel = list(sel)
+                esel[-2] = "NULL"
+                if same is None:
+                    esel[-1] = W("sde.st_asbinary(%s)" % g)
+                else:
+                    small_e = ("%s AND %s" % (small, same)) if self._ov else None
+                    esel[-1] = "CASE %sWHEN %s THEN sde.st_asbinary(%s) ELSE %s END" % (
+                        ("WHEN %s THEN NULL " % small_e) if small_e else "", same, g, other)
+                    for j, e in zip(range(-6, -2), env):
+                        esel[j] = "CASE WHEN %s THEN %s END" % (same, e)
         if esel is None:
             esel = sel
         self._has_cad = bool(self._need_geom and s.cad_sql)
         if self._has_cad:
-            sel.append(W(s.cad_sql))
+            # arcs of a shape with another SRID would be drawn in that other coordinate system: never read
+            cad = ("CASE WHEN %s THEN %s END" % (same, s.cad_sql)) if same else s.cad_sql
+            sel.append(W(cad if not s.changed_sql else s.cad_sql))
             if esel is not sel:
-                esel.append(W(s.cad_sql))
+                esel.append(W(cad))
         if self._ov:                                           # last two columns: cell of sub-cell rows
-            cells = ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small, g, tol),
-                     "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small, g, tol)]
-            sel += cells
+            sel += ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small_s, g, tol),
+                    "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small_s, g, tol)]
             if esel is not sel:
-                es = esmall or small                           # other-SRID rows: never a pixel cell
-                esel += ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (es, g, tol),
-                         "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (es, g, tol)]
+                esel += ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small_e, g, tol),
+                         "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small_e, g, tol)]
             self._seen = set()
         where, params = [], {}
         if s.subset:
@@ -693,7 +712,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         if geom.isNull():
             return geom
         b = geom.boundingBox()
-        tol = self._s.dec.env_tol
+        tol = self._s.env_tol
         try:
             if all(abs(float(e) - x) <= tol(x) for e, x in
                    zip(env, (b.xMinimum(), b.yMinimum(), b.xMaximum(), b.yMaximum()))):
@@ -710,6 +729,21 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             self._bad_info = "WKB type %s, envelope %s, WKB box %s" % (
                 t, ",".join("%.6g" % float(v) for v in env), b.toString(6))
         return None
+
+    def _arcs_in_place(self, geom, env):
+        """True-curve geometry where Esri's (densified) shape is: its box may bulge a little past the
+        stored envelope, never more than 2 % of its size. Otherwise (e.g. arcs left from an earlier shape
+        by a process that changed only SHAPE) the densified shape is drawn instead."""
+        if geom.isNull() or env[0] is None:
+            return True
+        try:
+            e = [float(v) for v in env]
+            b = geom.boundingBox()
+            tol = 0.02 * math.hypot(e[2] - e[0], e[3] - e[1]) + self._s.env_tol(max(abs(v) for v in e))
+            return all(abs(a - x) <= tol for a, x in
+                       zip(e, (b.xMinimum(), b.yMinimum(), b.xMaximum(), b.yMaximum())))
+        except (TypeError, ValueError):
+            return True
 
     def _server_geom(self, fid):
         """Esri conversion for a single row the local decoder did not accept."""
@@ -814,6 +848,8 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                         row = row[:-1]
                         if cad is not None:
                             geom, _off = st_curves.to_geometry(bytes(cad), s.keep_z, s.curve_hint)
+                            if geom is not None and not self._arcs_in_place(geom, row[-6:-2]):
+                                geom = None                    # arcs elsewhere than Esri's shape: densified shape
                             if geom is not None and s.curve_mode == "segmentize":
                                 geom = QgsGeometry(geom.constGet().segmentize(s.seg[0], s.seg[1]))
                     w = row[-1]
@@ -824,7 +860,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                         typed = self._pre_typed
                     elif s.dec is None or w is not None:
                         geom = wkb_to_geometry(w)
-                        if s.dec is not None and geom is not None and row[-6] is not None:
+                        if geom is not None and row[-6] is not None:
                             geom = self._checked(geom, row[-6:-2], w)
                     elif row[-2] is not None:
                         geom = s.dec.geometry(row[-9], row[-8], row[-7], row[-2], row[-6:-2])
@@ -941,6 +977,7 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._num_rows = None
         self._dec = None
         self._dec_info = "not checked"
+        self._xyunits = None
         self._cad = None
         self._curve_ok = False
         self._curve_hint = None
@@ -1315,6 +1352,21 @@ class StGeometryProvider(QgsVectorDataProvider):
             self._changed_sql = None
             EVW_INFO[self._label] = "hybrid not available: %s" % e
             C.log("%s: %s_EVW read directly (hybrid not available: %s)" % (self._label, table, e), "info")
+            self._evw_srid_direct(conn, owner, table)
+
+    def _evw_srid_direct(self, conn, owner, table):
+        """Versioned view read directly: shapes with another SRID than the layer's are not drawn (they would
+        land far away). Not converted: whether sde.st_transform works for them cannot be checked cheaply here."""
+        try:
+            S = self._srid(conn, owner, table, self._geom)
+        except Exception as e:
+            C.log("%s: layer SRID unknown (%s) - shapes are not checked for another SRID" % (self._label, e), "info")
+            return
+        if S is None:
+            return
+        self._evw_srid, self._evw_transform = S, False
+        EVW_INFO[self._label] += "; layer SRID %d; shapes with another SRID are not drawn" % S
+        EVW_INFO[self._label + "#srid"] = (S, 0, False)
 
     def _evw_srid_check(self, conn):
         """Edited shapes written with another SRID than the layer's (e.g. by an SQL/ETL process) are in
@@ -1389,6 +1441,7 @@ class StGeometryProvider(QgsVectorDataProvider):
 
         sr = {"fx": num("FALSEX", "X_OFFSET"), "fy": num("FALSEY", "Y_OFFSET"), "ux": num("XYUNITS"),
               "fz": num("FALSEZ", "Z_OFFSET"), "uz": num("ZUNITS", "Z_SCALE")}
+        self._xyunits = sr["ux"] or None
         if sr["fx"] is None or sr["fy"] is None or not sr["ux"]:
             self._dec_info = "off (spatial reference columns not found: %s)" % ",".join(sorted(d.keys()))
             return

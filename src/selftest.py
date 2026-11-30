@@ -278,7 +278,8 @@ def _evw_placement(add, conn, ev, owner, table, geom, label, hybrid):
       W=H hybrid / D direct   N edited features checked   S layer SRID
       O=<count>:<T converted | N not drawn> edited shapes with another SRID (R= those SRIDs)
       P misplaced (drawn away from Esri's envelope)   X drawn outside the layer extent
-      G without geometry   B not drawn because Esri's shape and envelope disagree"""
+      G without geometry   B not drawn because Esri's shape and envelope disagree
+      L=1 local decoder on / 0 Esri converts   A=1 arcs read from the true-curve column"""
     from . import provider as P
     g = 't."%s"' % geom
     evw = '"%s"."%s_EVW"' % (owner, table)
@@ -326,6 +327,11 @@ def _evw_placement(add, conn, ev, owner, table, geom, label, hybrid):
         "H" if hybrid else "D", len(ids), S, sum(other.values()), "T" if conv else "N", mis, out, nogeom, bad)
     if other:
         code += " R=" + ",".join("%dx%d" % kv for kv in sorted(other.items()))
+    try:                                   # L local decoder on, A arcs read (true curves)
+        src = P.StFeatureSource(ev.dataProvider())
+        code += " L=%d A=%d" % (src.dec is not None, bool(src.cad_sql))
+    except Exception:
+        pass
     if mis or out:
         add(PROBLEM, "Versioned view placement", "%d of %d edited features are drawn in the wrong place - "
             "type the EVW code line" % (mis + out, len(ids)))

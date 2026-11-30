@@ -413,7 +413,9 @@ class AddLayerDialog(QDialog):
         self.dom_title.setText("")
         try:
             with _Busy():
-                items = self._sch_read(S.list_items)
+                # the same tables as 'List tables' (connections.json schemas), and the domains they use
+                items = self._sch_read(lambda conn, cid: S.list_items(
+                    conn, cid, set(("%s.%s" % (r[0], r[1])).upper() for r in self._table_rows(conn))))
         except Exception as e:
             C.log("Scheme not readable: %s\n%s" % (e, traceback.format_exc()), "warning")
             self.status.setText("Scheme not readable: %s" % e)
@@ -657,15 +659,9 @@ class AddLayerDialog(QDialog):
                 be = B.get_backend(self._conn_uri())
                 conn = be.acquire()
                 try:
-                    rows = conn.fetchall(LIST_SQL)
+                    rows = self._table_rows(conn)
                 finally:
                     conn.close()
-                kind, name = self._conn()
-                if kind == "cfg":
-                    schemas = B.load_config().get(name, {}).get("schemas") or []
-                    if schemas:
-                        allowed = set(str(s).upper() for s in schemas)
-                        rows = [r for r in rows if str(r[0]).upper() in allowed]
             self.tree.setSortingEnabled(False)
             for owner, table, col, n in rows:
                 it = QTreeWidgetItem([str(owner), str(table), str(col), "" if n is None else str(n)])
@@ -678,6 +674,18 @@ class AddLayerDialog(QDialog):
         except Exception as e:
             C.log("List tables failed: %s\n%s" % (e, traceback.format_exc()), "critical")
             QMessageBox.warning(self, "ST Geometry Provider", "Cannot list tables:\n%s" % e)
+
+    def _table_rows(self, conn):
+        """(owner, table, column, rows) of the ST_GEOMETRY tables 'List tables' shows: limited to the
+        "schemas" of the connection in connections.json, when it has them."""
+        rows = conn.fetchall(LIST_SQL)
+        kind, name = self._conn()
+        if kind == "cfg":
+            schemas = B.load_config().get(name, {}).get("schemas") or []
+            if schemas:
+                allowed = set(str(s).upper() for s in schemas)
+                rows = [r for r in rows if str(r[0]).upper() in allowed]
+        return rows
 
     def apply_filter(self, *_):
         txt = self.search.text().strip().upper()

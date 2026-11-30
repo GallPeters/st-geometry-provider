@@ -254,6 +254,13 @@ Credentials come from the QGIS connection or authentication config. If none are 
 
 Edited shapes stored with another SRID than the layer (e.g. written by an SQL/ETL process) are converted with `sde.st_transform`, or not drawn if that fails; every Esri-converted shape must also match Esri's stored envelope - a building is never drawn in the wrong place.
 
+The same protection applies on every path (1.7):
+- **Local decoder off** (not verified for the table): Esri converts every shape, and Esri's stored envelope is read with it; a shape that does not match it is not drawn.
+- **Versioned view read directly** (the delta tables are not visible to the user, so no hybrid read): shapes with another SRID than the layer are not drawn (whether `sde.st_transform` works for them cannot be checked cheaply there).
+- **Arcs on:** arcs read from the true-curve column must lie where Esri's shape is (within 2 % of its size); otherwise the densified shape is drawn. Arcs of a shape with another SRID are never read.
+
+*Run tests* → **EVW code** ends with `L=1/0` (local decoder on/off) and `A=1/0` (arcs read).
+
 `<n>` is the feature class's registration id in `SDE.TABLE_REGISTRY`; the match is always on its registered row id column (the one `D<n>.SDE_DELETES_ROW_ID` refers to), even when the layer uses another key. The unedited part uses two separate `NOT IN` subqueries (one per delta table), which Oracle runs as hash anti-joins on every version. The edited set is re-read on every map read, so edits show up as soon as they're saved. Unless edits are never compressed, the edited share is small, and the read costs about the same as a plain table read.
 
 The log shows `versioned view read as hybrid …` when the layer loads, and the timing log shows `evw=hybrid`. If the delta tables aren't visible to your user, the plugin reads `_EVW` directly (slower, same result).
@@ -511,7 +518,7 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 *Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions.
 
-**Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*).
+**Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*). Only the **tables *List tables* shows** are listed (the `schemas` of the connection in `connections.json`), and only the **domains they use** (from `SDE.GDB_ITEMRELATIONSHIPS`; every domain if that is not readable).
 
 **Fixed (not in the dialog):**
 

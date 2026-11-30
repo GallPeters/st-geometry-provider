@@ -51,15 +51,29 @@ def _cached(key, fn):
     return _CACHE[key]
 
 
-def list_items(conn, cache_id=None):
-    """[(name, kind)] of the feature classes, tables and domains in SDE.GDB_ITEMS, sorted by kind, name."""
+def table_key(name, physical=None):
+    """'OWNER.TABLE' (upper case) of a geodatabase item: from PHYSICALNAME, else from NAME
+    (a leading database name, as in DB.OWNER.TABLE, is dropped)."""
+    n = str(physical or name or "").strip().strip('"').upper()
+    parts = [x.strip('"') for x in n.split(".") if x]
+    return ".".join(parts[-2:])
+
+
+def _all_items(conn, cache_id):
+    """[(name, kind, 'OWNER.TABLE')] of every feature class, table and domain in SDE.GDB_ITEMS."""
     def read():
-        try:
-            rows = conn.fetchall("SELECT i.name, y.name FROM sde.gdb_items i JOIN sde.gdb_itemtypes y "
-                                 "ON y.uuid = i.type WHERE y.name IN ('Feature Class', 'Table', "
-                                 "'Coded Value Domain', 'Range Domain')")
-            out = [(str(n), _TYPES[str(t)]) for n, t in rows if n and str(t) in _TYPES]
-        except Exception:
+        out = None
+        for phys in ("i.physicalname", "NULL"):
+            try:
+                rows = conn.fetchall("SELECT i.name, y.name, %s FROM sde.gdb_items i JOIN sde.gdb_itemtypes y "
+                                     "ON y.uuid = i.type WHERE y.name IN ('Feature Class', 'Table', "
+                                     "'Coded Value Domain', 'Range Domain')" % phys)
+                out = [(str(r[0]), _TYPES[str(r[1])], table_key(r[0], r[2] if len(r) > 2 else None))
+                       for r in rows if r[0] and str(r[1]) in _TYPES]
+                break
+            except Exception:
+                continue
+        if out is None:
             # no SDE.GDB_ITEMTYPES: tell the kinds apart by the root element of each definition
             out = []
             for n, x in DOM._fetch_xml(conn, "i.definition IS NOT NULL", {}, {}):
@@ -67,10 +81,52 @@ def list_items(conn, cache_id=None):
                 kind = (KIND_CODED if "CodedValue" in tag else KIND_RANGE if "Range" in tag
                         else KIND_FC if "FeatureClass" in tag else KIND_TABLE if "TableInfo" in tag else None)
                 if kind and n:
-                    out.append((str(n), kind))
-        order = {KIND_FC: 0, KIND_TABLE: 1, KIND_CODED: 2, KIND_RANGE: 2}
-        return sorted(out, key=lambda r: (order.get(r[1], 3), r[0].upper()))
+                    out.append((str(n), kind, table_key(n)))
+        return out
     return _cached((cache_id, "items", None), read)
+
+
+def _domains_used(conn, cache_id):
+    """{'OWNER.TABLE': {DOMAIN NAME (upper)}} from SDE.GDB_ITEMRELATIONSHIPS ('DomainInDataset'),
+    or None when that is not readable."""
+    def read():
+        try:
+            rows = conn.fetchall(
+                "SELECT a.name, a.physicalname, b.name, b.physicalname FROM sde.gdb_itemrelationships r "
+                "JOIN sde.gdb_itemrelationshiptypes t ON t.uuid = r.type "
+                "JOIN sde.gdb_items a ON a.uuid = r.originid JOIN sde.gdb_items b ON b.uuid = r.destid "
+                "WHERE t.name = 'DomainInDataset'")
+        except Exception:
+            return None
+        out = {}
+        for an, ap, bn, bp in rows:
+            # either end may be the domain (the direction is not the same in every release)
+            for dn, tn, tp in ((an, bn, bp), (bn, an, ap)):
+                if dn and tn:
+                    out.setdefault(table_key(tn, tp), set()).add(str(dn).upper())
+        return out
+    return _cached((cache_id, "domain_use", None), read)
+
+
+def list_items(conn, cache_id=None, tables=None):
+    """[(name, kind)] of the feature classes, tables and domains in SDE.GDB_ITEMS, sorted by kind, name.
+    tables = {'OWNER.TABLE'} (the tables 'List tables' shows): only those, and only the domains they use
+    (all domains when SDE.GDB_ITEMRELATIONSHIPS is not readable)."""
+    items = _all_items(conn, cache_id)
+    if tables is not None:
+        allowed = set(str(t).upper() for t in tables)
+        datasets = [i for i in items if not is_domain(i[1]) and i[2] in allowed]
+        used = _domains_used(conn, cache_id)
+        if used is None:
+            doms = [i for i in items if is_domain(i[1])]
+        else:
+            names = set()
+            for d in datasets:
+                names |= used.get(d[2], set())
+            doms = [i for i in items if is_domain(i[1]) and i[0].upper() in names]
+        items = datasets + doms
+    order = {KIND_FC: 0, KIND_TABLE: 1, KIND_CODED: 2, KIND_RANGE: 2}
+    return sorted(((n, k) for n, k, _ in items), key=lambda r: (order.get(r[1], 3), r[0].upper()))
 
 
 def _item_xml(conn, name):

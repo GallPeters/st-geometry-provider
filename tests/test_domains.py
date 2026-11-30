@@ -386,19 +386,31 @@ check("cut-off XML -> error with line/column, the text around it and 'cut off'",
 RANGE_XML = ('<typens:RangeDomain %s xsi:type="typens:RangeDomain"><DomainName>HeightRange</DomainName>'
              '<FieldType>esriFieldTypeDouble</FieldType><Description>Building height</Description>'
              '<MaxValue>300</MaxValue><MinValue>0</MinValue></typens:RangeDomain>' % NS)
-SCH = {"itemtypes": True}
+SCH = {"itemtypes": True, "rel": True}
 _q_before_scheme = FakeConn.query
+# another schema's feature class and the domain only it uses: not in 'List tables' (schemas in connections.json)
+ROAD_DOM = coded_domain("RoadDom", "esriFieldTypeSmallInteger", "short", [(1, "Highway")])
+# which datasets use which domains (SDE.GDB_ITEMRELATIONSHIPS 'DomainInDataset'; both directions occur)
+USES = [("LU_Res", "GIS.BLDG"), ("LU_Com", "GIS.BLDG"), ("LU_Default", "GIS.BLDG"), ("ZoneDom", "GIS.BLDG"),
+        ("HeightRange", "GIS.BLDG"), ("RoadDom", "OTHER.ROADS")]
 
 
 def q_scheme(self, sql, params=None, arraysize=1000):
     u = " ".join(sql.split()).upper()
-    items = {"GIS.BLDG": FC_XML, "HeightRange": RANGE_XML}
+    items = {"GIS.BLDG": FC_XML, "HeightRange": RANGE_XML, "OTHER.ROADS": FC_XML, "RoadDom": ROAD_DOM}
     items.update(DOMAINS)
+    if "FROM ALL_TAB_COLUMNS" in u and "DATA_TYPE = 'ST_GEOMETRY'" in u:          # List tables
+        return FakeRows([], [("GIS", "BLDG", "SHAPE", 3000), ("OTHER", "ROADS", "SHAPE", 10)])
+    if "SDE.GDB_ITEMRELATIONSHIPS" in u:
+        if not SCH["rel"]:
+            raise RuntimeError("ORA-00942: table or view does not exist")
+        return FakeRows([], [(d, None, t, t) if k % 2 else (t, t, d, None) for k, (d, t) in enumerate(USES)])
     if "SDE.GDB_ITEMTYPES" in u and " JOIN " in u:
         if not SCH["itemtypes"]:
             raise RuntimeError("ORA-00942: table or view does not exist")
-        return FakeRows([], [("GIS.BLDG", "Feature Class"), ("HeightRange", "Range Domain")]
-                        + [(n, "Coded Value Domain") for n in DOMAINS] + [("Topo1", "Topology")])
+        rows = ([("GIS.BLDG", "Feature Class"), ("OTHER.ROADS", "Feature Class"), ("HeightRange", "Range Domain"),
+                 ("RoadDom", "Coded Value Domain")] + [(n, "Coded Value Domain") for n in DOMAINS] + [("Topo1", "Topology")])
+        return FakeRows([], [(n, t, n.upper() if "." in n else None) for n, t in rows])
     if u.startswith("SELECT I.NAME, ") and "I.DEFINITION IS NOT NULL" in u:
         return FakeRows([], list(items.items()) + [("Topo1", "<TopologyInfo/>")])
     if u.startswith("SELECT I.NAME, ") and "WHERE I.NAME = :N" in u:
@@ -425,9 +437,14 @@ def sch_names():
 
 from src import valuemaps as VM
 VM.connect_project()
+_load_cfg = B.load_config
+B.load_config = lambda: {"X": {"name": "X", "schemas": ["gis"]}}
 sd = DL.AddLayerDialog(None)
-if sd.conn_combo.count() == 0:
+_ix = [i for i in range(sd.conn_combo.count()) if tuple(sd.conn_combo.itemData(i) or ()) == ("cfg", "X")]
+if not _ix:
     sd.conn_combo.addItem("X   [connections.json]", ("cfg", "X"))
+    _ix = [sd.conn_combo.count() - 1]
+sd.conn_combo.setCurrentIndex(_ix[0])
 sd.tabs.setCurrentIndex(2)
 names = sch_names()
 check("Scheme: grouped as Feature Classes / Tables / Domains with ArcGIS item types (others left out)",
@@ -436,6 +453,22 @@ check("Scheme: grouped as Feature Classes / Tables / Domains with ArcGIS item ty
       and names.get("LU_Res") == ("Domains", "Coded Value Domain") and "Topo1" not in names
       and sd.sch_items.topLevelItem(0).text(0) == "Feature Classes (1)" and sd.sch_items.headerItem().text(0) == "Geodatabase",
       str(names))
+check("Scheme: only the tables 'List tables' shows (connections.json schemas) and the domains they use",
+      "OTHER.ROADS" not in names and "RoadDom" not in names and len(names) == 6, str(sorted(names)))
+B.load_config = lambda: {"X": {"name": "X"}}             # no "schemas": every schema
+sd.load_scheme(force=True)
+names = sch_names()
+check("Scheme: connection without schemas -> every ST_GEOMETRY table and the domains they use",
+      names.get("OTHER.ROADS") == ("Feature Classes", "Feature Class") and "RoadDom" in names and len(names) == 8,
+      str(sorted(names)))
+B.load_config = lambda: {"X": {"name": "X", "schemas": ["GIS"]}}
+SCH["rel"] = False
+sd.load_scheme(force=True)
+names = sch_names()
+check("Scheme: domain use not readable -> the listed tables and every domain",
+      "OTHER.ROADS" not in names and "RoadDom" in names and "LU_Res" in names, str(sorted(names)))
+SCH["rel"] = True
+sd.load_scheme(force=True)
 
 
 def open_item(name):
@@ -504,8 +537,11 @@ names = sch_names()
 check("Scheme without SDE.GDB_ITEMTYPES: item types told apart by the XML",
       names.get("GIS.BLDG") == ("Feature Classes", "Feature Class") and names.get("HeightRange") == ("Domains", "Range Domain")
       and names.get("ZoneDom") == ("Domains", "Coded Value Domain") and "Topo1" not in names, str(names))
+check("Scheme without SDE.GDB_ITEMTYPES: still only the listed tables and their domains",
+      "OTHER.ROADS" not in names and "RoadDom" not in names, str(sorted(names)))
 SCH["itemtypes"] = True
 FakeConn.query = _q_before_scheme
+B.load_config = _load_cfg
 
 # ---- live data: a saved project opened again shows the CURRENT domains/subtypes and data extent
 import tempfile

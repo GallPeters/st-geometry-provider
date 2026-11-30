@@ -219,9 +219,12 @@ class FakeConn(B._ConnBase):
         return self._v(other.strip(), r) if other else None
 
     def _cond(self, cond, r):
-        m = re.search(r"\.srid = (\d+)", cond)
-        if m and "maxx - " not in cond:
-            return r.get("srid", 123456) == int(m.group(1))
+        m = re.search(r"\.srid (=|<>) (\d+)", cond)
+        if m:
+            if (r.get("srid", 123456) == int(m.group(2))) != (m.group(1) == "="):
+                return False
+            if "maxx - " not in cond:
+                return True
         if "maxx - " in cond:
             tol = float(re.search(r"< ([0-9.eE+-]+)", cond).group(1))
             return r["maxx"] - r["minx"] < tol and r["maxy"] - r["miny"] < tol
