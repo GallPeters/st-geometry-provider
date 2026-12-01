@@ -42,6 +42,7 @@ from . import st_decoder
 from .backend import decoder_pref, overview_enabled, overview_pixels, curves_mode, curve_tolerance, arcs_drawn
 from . import st_curves
 from . import domains as DOM
+from . import queryfields as QF
 from qgis.core import QgsAbstractGeometry
 
 DECODERS = {}   # layer label -> verified EsriDecoder (used by the benchmark)
@@ -246,8 +247,14 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.force2d = p._force2d
         self.crs = QgsCoordinateReferenceSystem(p._crs)
         self.extent = QgsRectangle(p._extent)
-        self.subset = p._subset
+        self.subset = p._read_where()
         self.key_range = p._key_range
+        q = p._q
+        self.result = p._rfeats if (q is not None and q.mode == "result") else None
+        self.qkey = None                              # query layer (fast): kept rows, by key or join columns
+        if q is not None and q.mode == "fast":
+            names = [c.name for c in p._cols]
+            self.qkey = (not q.join, [names.index(c) for c in q.join], q.data)
         self.parallel = parallel_degree() if getattr(self.backend, "threaded", False) else 1
         self.timing = timing_enabled()
         self.label = p._label
@@ -281,6 +288,8 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.gcat = QgsWkbTypes.geometryType(p._wkb)
 
     def getFeatures(self, request=QgsFeatureRequest()):
+        if self.result is not None:
+            return QgsFeatureIterator(StResultIterator(self, request))
         return QgsFeatureIterator(StFeatureIterator(self, request))
 
 
@@ -349,8 +358,12 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             idx = list(range(nf))
         nreal = len(s.cols)
         real_req = [i for i in idx if i < nreal]
-        desc_req = [i for i in idx if i >= nreal]
+        q_req = [(i, s.desc[i - nreal].qj) for i in idx
+                 if i >= nreal and getattr(s.desc[i - nreal], "qj", None) is not None]
+        desc_req = [i for i in idx if i >= nreal and getattr(s.desc[i - nreal], "qj", None) is None]
         need = set(real_req)
+        if s.qkey is not None:
+            need.update(s.qkey[1])
         for i in desc_req:
             d = s.desc[i - nreal]
             need.add(d.src)
@@ -367,6 +380,10 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         self._desc_jobs = [(i, pos[s.desc[i - nreal].src],
                             pos[s.desc[i - nreal].sub] if s.desc[i - nreal].sub is not None else None,
                             s.desc[i - nreal].fn) for i in desc_req]
+        self._q_req = q_req
+        self._qk = None
+        if s.qkey is not None:
+            self._qk = (s.qkey[0], [pos[c] for c in s.qkey[1]], s.qkey[2])
         self._want_geom = not C.has_flag(flags, C.FLAG_NO_GEOMETRY)
         rect = self._rect
         has_rect = rect is not None and not rect.isNull()
@@ -484,6 +501,13 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         where, params = [], {}
         if s.subset:
             where.append("(%s)" % s.subset)
+        if s.qkey is not None and s.qkey[0] and ftype not in (C.FILTER_FID, C.FILTER_FIDS):
+            if not s.qkey[2]:
+                self._empty = True
+            elif len(s.qkey[2]) <= 5000:                       # query layer with few features: only those keys
+                ks = sorted(s.qkey[2])
+                where.append("(" + " OR ".join("%s IN (%s)" % (s.key_sql, ",".join(str(k) for k in ks[i:i + 1000]))
+                                               for i in range(0, len(ks), 1000)) + ")")
         # skip the spatial filter only when the view really contains a plausible layer extent
         ext = s.extent
         ext_ok = (not ext.isNull()) and ext.width() > 0 and ext.height() > 0
@@ -827,6 +851,15 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                 fid = row[0]
                 if fid is None:
                     continue
+                qk = self._qk
+                if qk is not None:                             # query layer: only the SQL's records
+                    if qk[0]:
+                        qv = qk[2].get(int(fid))
+                    else:
+                        jv = tuple(QF.jk(row[p]) for p in qk[1])
+                        qv = None if None in jv else qk[2].get(jv)
+                    if qv is None:
+                        continue
                 geom = None
                 typed = False                                  # geometry already in the layer type?
                 cell = False
@@ -890,6 +923,9 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                     attrs[i] = to_qgis_value(row[j])
                 for i, sp, bp, fn in self._desc_jobs:         # domain / subtype descriptions
                     attrs[i] = fn(row[sp], row[bp] if bp is not None else None)
+                if qk is not None:
+                    for i, j in self._q_req:
+                        attrs[i] = qv[j]
                 f.setAttributes(attrs)
                 if typed and self._want_geom:
                     f.setGeometry(geom)
@@ -942,6 +978,92 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             pass
 
 
+class StResultIterator(QgsAbstractFeatureIterator):
+    """Query layer, result mode: the SQL's features, kept in memory."""
+
+    def __init__(self, source, request):
+        super().__init__(request)
+        self._s = source
+        self._req = QgsFeatureRequest(request)
+        self._i = 0
+        self._closed = False
+        self._transform = QgsCoordinateTransform()
+        try:
+            self._transform = self._req.calculateTransform(source.crs)
+        except AttributeError:
+            dcrs = self._req.destinationCrs()
+            if dcrs.isValid() and dcrs != source.crs:
+                self._transform = QgsCoordinateTransform(source.crs, dcrs, self._req.transformContext())
+        self._has_transform = self._transform.isValid()
+        self._empty = False
+        self._rect = QgsRectangle()
+        try:
+            self._rect = self.filterRectToSourceCrs(self._transform)
+        except QgsCsException:
+            self._empty = True
+        ft = self._req.filterType()
+        self._ids = None
+        if ft == C.FILTER_FID:
+            self._ids = {int(self._req.filterFid())}
+        elif ft == C.FILTER_FIDS:
+            self._ids = set(int(x) for x in self._req.filterFids())
+        flags = self._req.flags()
+        self._want_geom = not C.has_flag(flags, C.FLAG_NO_GEOMETRY)
+        self._exact = C.has_flag(flags, C.FLAG_EXACT) and not self._rect.isNull()
+        self._engine = None
+        if self._exact:
+            self._rg = QgsGeometry.fromRect(self._rect)
+            self._engine = QgsGeometry.createGeometryEngine(self._rg.constGet())
+            self._engine.prepareGeometry()
+
+    def fetchFeature(self, f):  # noqa: N802
+        if self._closed or self._empty:
+            return False
+        feats, rect = self._s.result, self._rect
+        has_rect = not rect.isNull()
+        while self._i < len(feats):
+            fid, attrs, g, box = feats[self._i]
+            self._i += 1
+            if self._ids is not None and fid not in self._ids:
+                continue
+            if has_rect:
+                if g is None or box.isNull() or not rect.intersects(box):
+                    continue
+                if self._exact and not self._engine.intersects(g.constGet()):
+                    continue
+            f.setFields(self._s.fields, False)
+            f.setId(fid)
+            f.setAttributes(list(attrs))
+            if self._want_geom and g is not None:
+                f.setGeometry(QgsGeometry(g))
+                if self._has_transform:
+                    self.geometryToDestinationCrs(f, self._transform)
+            else:
+                f.clearGeometry()
+            f.setValid(True)
+            return True
+        return False
+
+    def rewind(self):
+        self._i = 0
+        self._closed = False
+        return True
+
+    def close(self):
+        self._closed = True
+        return True
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        from qgis.core import QgsFeature
+        f = QgsFeature()
+        if not self.nextFeature(f):
+            raise StopIteration
+        return f
+
+
 # =====================================================================
 class StGeometryProvider(QgsVectorDataProvider):
 
@@ -989,9 +1111,12 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._evw_srid = None
         self._evw_transform = False
         self._desc = []
-        self._qsql = None                 # query layer: user SQL adding columns by key (see queryfields.py)
+        self._qsql = None                 # query layer: the user's SQL (see queryfields.py)
+        self._q = None
         self._qdata = {}
         self._qfields = []
+        self._rfeats = []                 # query layer in result mode: features kept in memory
+        self._dom_info = []               # this layer's domain description fields (value maps)
         self._ext_refresh = None
         try:
             t0 = time.time()
@@ -1095,11 +1220,36 @@ class StGeometryProvider(QgsVectorDataProvider):
             self._key = key
             self._key_index = names.index(key)
 
+            # ---- query layer: the user's SQL decides the columns and the records (run once)
+            if u.hasParam("stquery") and u.param("stquery"):
+                try:
+                    self._qsql = QF.decode(u.param("stquery"))
+                    q = QF.prepare(conn, self._qsql, owner, table, geom, names + st_cols, key, st_cols)
+                except ValueError as e:
+                    raise RuntimeError("Query layer: %s." % e)
+                except Exception as e:
+                    raise RuntimeError("Query layer SQL failed: %s" % str(e).splitlines()[0][:300])
+                self._q = q
+                if q.mode == "fast":
+                    keep = [key] + [c for c in q.plain if c != key]
+                    byname = {c.name: c for c in self._cols}
+                    old = QgsFields(self._fields)
+                    self._cols = [byname[c] for c in keep]
+                    self._fields = QgsFields()
+                    for c in keep:
+                        self._fields.append(old.field(old.indexOf(c)))
+                    names = keep
+                    self._key_index = 0
+                    self._qdata = q.data
+                    C.log("%s: query layer - %d column(s), %d row(s) kept, joined by %s%s" % (
+                        self._label, len(keep) + len(q.qnames), len(q.data), ", ".join(q.join) or key,
+                        ", WHERE sent with each read" if q.where else ""))
+
             # ---- Esri domains / subtypes -> '<FIELD>_DESC' description fields (read once)
             # descriptions are shown INSTEAD of codes (value maps, query builder "code - description");
             # the extra <FIELD>_DESC text fields only with stdesc='1'
             self._desc = []
-            if u.hasParam("stdomains") and u.param("stdomains") == "1":
+            if u.hasParam("stdomains") and u.param("stdomains") == "1" and not (self._q and self._q.mode == "result"):
                 doms = []
                 try:
                     doms = DOM.load(conn, owner, table, [(c.name, c.kind) for c in self._cols],
@@ -1110,24 +1260,15 @@ class StGeometryProvider(QgsVectorDataProvider):
                     self._desc = doms
                 for d in self._desc:
                     self._fields.append(QgsField(d.name, C.make_field_type("string"), "description"))
-                DOMAIN_INFO[self._label.upper()] = doms            # valuemaps looks up OWNER.TABLE upper-case
-            # ---- query layer: extra columns from the user's SQL, read once and kept by key
-            if u.hasParam("stquery") and u.param("stquery"):
-                from . import queryfields as QF
-                try:
-                    self._qsql = QF.decode(u.param("stquery"))
-                    qn, qk, data, qjoin = QF.run(conn, self._qsql, key, names)
-                except ValueError as e:
-                    raise RuntimeError("Query layer: %s." % e)
-                except Exception as e:
-                    raise RuntimeError("Query layer SQL failed: %s" % str(e).splitlines()[0][:300])
-                self._qdata = data
-                self._qfields = QF.make_fields(qn, qk, data, [f.name() for f in self._fields],
-                                               names.index(qjoin), qjoin == key)
+                self._dom_info = doms
+                if self._q is None:
+                    DOMAIN_INFO[self._label.upper()] = doms        # valuemaps looks up OWNER.TABLE upper-case
+            # ---- query layer (fast): SQL columns kept in memory, after the table's columns
+            if self._q is not None and self._q.mode == "fast":
+                self._qfields = self._q.fields
                 for f in self._qfields:
                     self._fields.append(QgsField(f.name, C.make_field_type(f.kind), "query"))
                 self._desc = list(self._desc) + self._qfields
-                C.log("%s: query layer - %d extra column(s), %d row(s) joined by %s" % (self._label, len(qn), len(data), qjoin))
             if u.hasParam("stkeys"):
                 try:
                     lo, hi = u.param("stkeys").split(",")
@@ -1303,6 +1444,65 @@ class StGeometryProvider(QgsVectorDataProvider):
             u.removeParam("stext")
             u.setParam("stext", "%r,%r,%r,%r" % (e.xMinimum(), e.yMinimum(), e.xMaximum(), e.yMaximum()))
         self.setDataSourceUri(u.uri(False))
+        if self._q is not None and self._q.mode == "result":
+            self._load_result(first=True)
+
+    def _load_result(self, first=False):
+        """Query layer, result mode: run the SQL, keep the features (shapes converted by Esri)."""
+        q = self._q
+        conn = self._backend.acquire()
+        try:
+            try:
+                feats = QF.fetch_result(conn, q, self._subset, wkb_to_geometry)
+            except Exception as e:
+                raise RuntimeError("Query layer SQL failed: %s" % str(e).splitlines()[0][:300])
+            if first:
+                count = {}
+                for f in feats:
+                    g = f[2]
+                    if g is not None and not g.isNull():
+                        c = QgsWkbTypes.geometryType(g.wkbType())
+                        count.setdefault(c, [0, g.wkbType()])[0] += 1
+                if count:
+                    cat = max(count, key=lambda c: count[c][0])
+                    w = QgsWkbTypes.multiType(QgsWkbTypes.linearType(count[cat][1]))
+                    if self._force2d:
+                        w = QgsWkbTypes.dropM(QgsWkbTypes.dropZ(w))
+                    self._wkb = w
+                if q.srid is not None:
+                    crs = self._crs_from_srid(conn, q.srid)
+                    if crs.isValid():
+                        self._crs = crs
+                self._fields = QgsFields()
+                for n, k in zip(q.names, q.kinds):
+                    self._fields.append(QgsField(n, C.make_field_type(k), "query"))
+                self._cols, self._desc, self._qfields, self._dom_info = [], [], [], []
+                self._key_index = -1
+                self._ext_refresh = None
+        finally:
+            conn.close()
+        cat = QgsWkbTypes.geometryType(self._wkb)
+        ext = QgsRectangle()
+        out = []
+        for f in feats:
+            g = f[2]
+            if g is not None and not g.isNull():
+                if QgsWkbTypes.geometryType(g.wkbType()) != cat:
+                    g = None                                   # another kind of shape than the layer's
+                elif g.wkbType() != self._wkb:
+                    g = normalize_geometry(g, self._wkb, self._force2d)
+            box = g.boundingBox() if g is not None and not g.isNull() else QgsRectangle()
+            if g is not None and not g.isNull():
+                if ext.isNull():
+                    ext = QgsRectangle(box)
+                else:
+                    ext.combineExtentWith(box)
+            out.append((f[0], f[1], g, box))
+        self._rfeats[:] = out
+        self._extent = ext
+        self._ext_exact = True
+        self._count = len(out)
+        C.log("%s: query layer (computed shapes) - %d feature(s) kept" % (self._label, len(out)))
 
     def _setup_curves(self, conn, base, geom, cadcol, u):
         cached = u.param("stcurve") if u.hasParam("stcurve") else ""
@@ -1490,6 +1690,9 @@ class StGeometryProvider(QgsVectorDataProvider):
                 srid = r[0] if r else None
             except Exception as e:
                 C.log("srid lookup failed: %s" % e, "info")
+        return self._crs_from_srid(conn, srid)
+
+    def _crs_from_srid(self, conn, srid):
         if srid is None:
             return QgsCoordinateReferenceSystem()
         try:
@@ -1696,20 +1899,35 @@ class StGeometryProvider(QgsVectorDataProvider):
     def getFeatures(self, request=QgsFeatureRequest()):  # noqa: N802
         if not self._valid:
             return QgsFeatureIterator()
-        return QgsFeatureIterator(StFeatureIterator(StFeatureSource(self), request))
+        return StFeatureSource(self).getFeatures(request)
+
+    def _read_where(self):
+        """Filter of every read: the layer's subset + a query layer's simple WHERE."""
+        q = self._q
+        parts = [w for w in (self._subset, q.where if q is not None and q.mode == "fast" else "") if w]
+        return " AND ".join("(%s)" % w for w in parts) if len(parts) > 1 else (parts[0] if parts else "")
 
     def _where(self):
-        return " WHERE (%s)" % self._subset if self._subset else ""
+        w = self._read_where()
+        return " WHERE (%s)" % w if w else ""
 
     def featureCount(self):  # noqa: N802
         if not self._valid:
             return -1
+        if self._count is None and self._q is not None:
+            if self._q.mode == "result":
+                return len(self._rfeats)
+            n = 0                                              # query layer: the SQL's records in the table
+            for _f in self.getFeatures(QgsFeatureRequest().setFlags(C.FLAG_NO_GEOMETRY).setSubsetOfAttributes([])):
+                n += 1
+            self._count = n
         if self._count is None:
             conn = None
             try:
                 conn = self._backend.acquire()
                 if self._changed_sql:
-                    sub = (" AND (%s)" % self._subset) if self._subset else ""
+                    w = self._read_where()
+                    sub = (" AND (%s)" % w) if w else ""
                     unedited, edited = self._changed_sql
                     r = conn.fetchone("SELECT (SELECT COUNT(*) FROM %s t WHERE %s%s) + "
                                       "(SELECT COUNT(*) FROM %s t WHERE %s%s) FROM dual"
@@ -1735,16 +1953,16 @@ class StGeometryProvider(QgsVectorDataProvider):
 
     def reloadProviderData(self):  # noqa: N802
         self._count = None
-        if self._qsql and self._valid:                       # query layer: run the SQL again
-            from . import queryfields as QF
+        if self._q is not None and self._valid and self._q.mode == "result":
+            try:
+                self._load_result()
+            except Exception as e:
+                C.log("%s: query layer reload failed: %s" % (self._label, e), "warning")
+        elif self._q is not None and self._valid:            # query layer: run the SQL again
             conn = None
             try:
                 conn = self._backend.acquire()
-                qn, qk, data, _j = QF.run(conn, self._qsql, self._key, [c.name for c in self._cols])
-                if len(qn) == len(self._qfields):
-                    self._qdata.clear()
-                    self._qdata.update(data)
-                    QF.refresh_values(self._qfields, self._qdata)
+                QF.fetch_fast(conn, self._q)
             except Exception as e:
                 C.log("%s: query layer reload failed: %s" % (self._label, e), "warning")
             finally:
@@ -1760,6 +1978,18 @@ class StGeometryProvider(QgsVectorDataProvider):
     def setSubsetString(self, subset, updateFeatureCount=True):  # noqa: N802,N803
         subset = (subset or "").strip()
         if subset == self._subset:
+            return True
+        if self._q is not None and self._q.mode == "result":
+            old, self._subset = self._subset, subset
+            try:
+                self._load_result()
+            except Exception as e:
+                C.log("%s: invalid filter '%s': %s" % (self._label, subset, e), "warning")
+                self._subset = old
+                return False
+            u = QgsDataSourceUri(self.dataSourceUri())
+            u.setSql(subset)
+            self.setDataSourceUri(u.uri(False))
             return True
         if subset:
             conn = None

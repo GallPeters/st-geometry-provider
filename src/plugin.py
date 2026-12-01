@@ -23,6 +23,7 @@ class StGeometryPlugin(object):
         self.iface = iface
         self.action = None
         self.dlg = None
+        self.edit_action = None
 
     def initGui(self):  # noqa: N802
         register_provider()
@@ -53,6 +54,38 @@ class StGeometryPlugin(object):
             self.iface.addLayerMenu().addAction(self.action)
         except Exception:
             pass
+        # right-click a query layer > Edit query... (like QGIS's "Update SQL Layer")
+        try:
+            from qgis.core import QgsProject
+            self.edit_action = QAction("Edit query...", self.iface.mainWindow())
+            self.edit_action.setToolTip("Change the SQL of this query layer.")
+            self.edit_action.triggered.connect(self.edit_query)
+            try:
+                from qgis.core import Qgis
+                vt = Qgis.LayerType.Vector
+            except AttributeError:
+                from qgis.core import QgsMapLayerType
+                vt = QgsMapLayerType.VectorLayer
+            self.iface.addCustomActionForLayerType(self.edit_action, "", vt, False)
+            QgsProject.instance().layersAdded.connect(self._query_layers_added)
+            self._query_layers_added(QgsProject.instance().mapLayers().values())
+        except Exception as e:
+            C.log("Edit query menu not available: %s" % e, "info")
+
+    def _query_layers_added(self, layers):
+        for lyr in layers:
+            try:
+                if lyr.providerType() == "stgeometry" and "stquery=" in lyr.source():
+                    self.iface.addCustomActionForLayer(self.edit_action, lyr)
+            except Exception:
+                pass
+
+    def edit_query(self):
+        lyr = self.iface.activeLayer()
+        if lyr is None or lyr.providerType() != "stgeometry":
+            return
+        from .dialog import edit_query
+        edit_query(lyr, self.iface.mainWindow())
 
     def unload(self):
         valuemaps.disconnect_project()
@@ -61,6 +94,17 @@ class StGeometryPlugin(object):
             querybuilder.unregister()
         except Exception:
             pass
+        if self.edit_action is not None:
+            try:
+                from qgis.core import QgsProject
+                QgsProject.instance().layersAdded.disconnect(self._query_layers_added)
+            except Exception:
+                pass
+            try:
+                self.iface.removeCustomActionForLayerType(self.edit_action)
+            except Exception:
+                pass
+            self.edit_action = None
         if self.action is None:
             return
         try:

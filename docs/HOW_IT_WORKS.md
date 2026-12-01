@@ -502,7 +502,9 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 **Layers** - *List tables*, search, the table list, *Query layer* and *Add*.
 
-*Query layer* adds the selected table with extra columns from your own Oracle SQL. The SQL returns a column to join on and the extra columns. Fastest: one row **per name** (or any layer column), joined to every feature with that name. Example - the total length of all roads with the same name, in the layer units (degrees for EPSG:4326):
+*Query layer* adds a layer defined by your own Oracle SQL, like a QGIS SQL query layer: it has **exactly the columns and the records the SQL returns** - columns, WHERE, GROUP BY / HAVING, ORDER BY, functions, joins with other tables and Esri spatial tests (`sde.st_intersects`, ...). Right-click the layer > **Edit query...** changes the SQL in place (name and style kept; a wrong SQL shows Oracle's reason and the layer stays as it was). The editor suggests tables, the columns of a table after its alias and a dot (`t.`), Esri functions after `sde.` and the stored parts of a shape after `SHAPE.` (`len`, `area`, ...); Ctrl+Space shows them at any time.
+
+The fastest way to give every road that passes the WHERE the total length of all roads with its name (layer units, degrees for EPSG:4326):
 
 ```sql
 SELECT t.NAME,
@@ -512,9 +514,22 @@ WHERE t.NAME IS NOT NULL
 GROUP BY t.NAME
 ```
 
-Oracle sends one row per name instead of one per road, and `GROUP BY` needs no sort (a window `OVER (PARTITION BY …)` sorts every row). One row per feature still works: return the key column (usually OBJECTID) instead, e.g. `SELECT t.OBJECTID, SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN FROM … t`. The key column wins when the SQL returns it; otherwise the first returned column that is a layer column is the join column (it is not added twice). Features with no matching row get NULL.
+The layer: OBJECTID, NAME, TOTAL_LEN. Oracle sends one row per name (no sort, unlike `OVER (PARTITION BY ...)`); every road is joined to its name's row. For a SQL on the layer's own table, its WHERE also decides which roads are in the layer and is sent with every read, so roads it leaves out are never fetched.
 
-`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. The SQL runs **once** when the layer loads (and again on *Layer → Reload*); the values are kept by the join column, so drawing, filters, labels and the attribute table cost nothing extra - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). The options below are fixed for each layer when it is added:
+How it is read:
+
+* **Fast** - the SQL returns the table's key (OBJECTID) or table columns to join on, and no computed shape. The SQL runs **once** (when the layer loads, on reload and on *Edit query*); its rows are kept by key / join columns. Shapes and table columns come from the plugin's normal reader (spatial index, parallel sessions, local decoder) and only the SQL's records are shown. A one-table WHERE is sent with every read; with up to 5,000 keys (e.g. buildings intersecting sites) only those keys are read.
+
+  ```sql
+  SELECT b.OBJECTID, s.SITE_NAME
+  FROM "GIS"."BLDG_EVW" b, "GIS"."SITES" s
+  WHERE sde.st_intersects(b.SHAPE, s.SHAPE) = 1
+  ```
+* **Computed shapes** - the SQL returns a shape it computes (`sde.st_buffer`, `st_intersection`, ...) or no key: it runs once, Esri converts the shapes (`sde.st_asbinary`) and the features are kept in memory. The feature id is the key when the SQL returns it with unique values, otherwise the row number.
+
+`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. Values kept from the SQL cost nothing when drawing, filtering or labelling - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). Python console: `iface.activeLayer().reload()` runs the SQL again.
+
+The options below are fixed for each layer when it is added:
 
 | Option | Default | |
 |---|---|---|

@@ -26,7 +26,8 @@ def _domains(layer):
     u = QgsDataSourceUri(layer.source())
     if not (u.hasParam("stdomains") and u.param("stdomains") == "1"):
         return {}
-    return {d.src: d for d in (DOMAIN_INFO.get(_label(layer)) or [])}
+    from .valuemaps import layer_domains
+    return {d.src: d for d in layer_domains(layer)}
 
 
 def decorate(dlg, layer):

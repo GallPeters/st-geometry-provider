@@ -20,6 +20,15 @@ def _label(layer):
     return ("%s.%s" % (u.schema().strip('"'), u.table().strip('"'))).upper()
 
 
+def layer_domains(layer):
+    """The layer's own domain description fields (a query layer has fewer columns than its table)."""
+    info = getattr(layer.dataProvider(), "_dom_info", None)
+    if info is None:
+        from .provider import DOMAIN_INFO
+        info = DOMAIN_INFO.get(_label(layer))
+    return info or []
+
+
 def apply_value_maps(layer):
     """Set Value Map widgets from the layer's domain information. Returns the number of fields set."""
     try:
@@ -28,8 +37,7 @@ def apply_value_maps(layer):
         u = QgsDataSourceUri(layer.source())
         if not (u.hasParam("stdomains") and u.param("stdomains") == "1"):
             return 0                                       # descriptions option off for this layer
-        from .provider import DOMAIN_INFO
-        info = DOMAIN_INFO.get(_label(layer)) or []
+        info = layer_domains(layer)
         fields = layer.fields()
         n = 0
         for d in info:

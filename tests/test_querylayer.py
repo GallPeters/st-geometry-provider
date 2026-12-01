@@ -1,12 +1,14 @@
-"""Query layer: an ST Geometry layer + extra columns from the user's SQL (e.g. the total of all features with
-the same name), read once and kept by key - drawing and filtering never run the SQL again."""
+"""Query layer, like a QGIS SQL query layer: the layer has exactly the columns and the records the user's SQL
+returns (key, join by name, joins / spatial tests, computed shapes); the SQL runs once; Edit query changes it."""
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_integration.py"), encoding="utf-8").read()
 exec(src.split("# ------------------------------------------------------------------ tests")[0])
 from qgis.core import QgsFeatureRequest, QgsDataSourceUri, QgsExpression, QgsMapSettings, QgsMapRendererSequentialJob
+from qgis.core import QgsRectangle, QgsWkbTypes
 from qgis.PyQt.QtCore import QSize
 from src import queryfields as QF
 
@@ -14,40 +16,69 @@ res = []
 
 
 def check(n, c, i=""):
-    res.append(c)
-    print("%-66s %s %s" % (n, "PASS" if c else "FAIL", i))
+    res.append(bool(c))
+    print("%-70s %s %s" % (n, "PASS" if c else "FAIL", i))
 
 
-USER_SQL = ('SELECT t.OBJECTID,\n       SUM(t.HEIGHT) OVER (PARTITION BY t.NAME) AS TOTAL_H,\n'
-            "       t.NAME || '!' AS TAG\nFROM \"GIS\".\"BLDG\" t;")
-RUNS = []
+# ---- the user's SQL statements and what Oracle would return for them
+KEY_SQL = ('SELECT t.OBJECTID, t.NAME,\n       SUM(t.HEIGHT) OVER (PARTITION BY t.NAME) AS TOTAL_H,\n'
+           "       t.NAME || '!' AS TAG\nFROM \"GIS\".\"BLDG\" t\nWHERE t.HEIGHT > 10;")
+GROUP_SQL = 'SELECT t.NAME, SUM(t.HEIGHT) AS TOTAL_H FROM "GIS"."BLDG" t WHERE t.HEIGHT > 20 GROUP BY t.NAME'
+SPATIAL_SQL = ('SELECT b.OBJECTID, s.SITE FROM "GIS"."BLDG_EVW" b, "GIS"."SITES" s\n'
+               'WHERE sde.st_intersects(b.SHAPE, s.SHAPE) = 1')
+RESULT_SQL = 'SELECT t.OBJECTID, sde.st_buffer(t.SHAPE, 0.001) AS BUF FROM "GIS"."BLDG" t WHERE t.OBJECTID <= 20'
+NOKEY_SQL = 'SELECT SUM(t.HEIGHT) AS S FROM "GIS"."BLDG" t'
 BONUS = [0.0]
+
+
+def _key_rows():
+    return [dict(OBJECTID=r["oid"], NAME=r["name"], TOTAL_H=r["height"] + BONUS[0], TAG=r["name"] + "!")
+            for r in ROWS if r["height"] > 10]
+
+
+def _buf(r):
+    return bytes(QgsGeometry.fromWkb(r["wkb"]).buffer(0.001, 2).asWkb()) if hasattr(QgsGeometry, "fromWkb") else None
+
+
+def _wkb_buf(r):
+    g = QgsGeometry()
+    g.fromWkb(r["wkb"])
+    return bytes(g.buffer(0.001, 2).asWkb())
+
+
+KNOWN = {
+    QF.clean(KEY_SQL): (["OBJECTID", "NAME", "TOTAL_H", "TAG"], [], _key_rows),
+    GROUP_SQL: (["NAME", "TOTAL_H"], [], lambda: [dict(NAME=r["name"], TOTAL_H=r["height"]) for r in ROWS if r["height"] > 20]),
+    SPATIAL_SQL: (["OBJECTID", "SITE"], [], lambda: [dict(OBJECTID=r["oid"], SITE="site %d" % (r["oid"] % 3))
+                                                    for r in ROWS if r["oid"] % 7 == 0]),
+    RESULT_SQL: (["OBJECTID", "BUF"], ["BUF"], lambda: [dict(OBJECTID=r["oid"], BUF=_wkb_buf(r)) for r in ROWS if r["oid"] <= 20]),
+    NOKEY_SQL: (["S"], [], lambda: [dict(S=1.0)]),
+}
+RUNS = []
 _q = FakeConn.query
 
 
-GROUPED = []
-
-
 def query(self, sql, params=None, arraysize=1000):
-    if "GROUP BY T.NAME" in sql.upper():
-        RUNS.append(sql)
-        tot = {}
-        for r in ROWS:
-            tot[r["name"]] = tot.get(r["name"], 0.0) + r["height"]
-        GROUPED[:] = [(n, v) for n, v in tot.items()]
-        return FakeRows(["NAME", "TOTAL_H"], GROUPED)
-    if "OVER (PARTITION BY" in sql.upper():
-        RUNS.append(sql)
-        tot = {}
-        for r in ROWS:
-            tot[r["name"]] = tot.get(r["name"], 0.0) + r["height"]
-        names = ["OBJECTID", "TOTAL_H", "TAG"] if "AS TAG" in sql.upper() else ["NAME_ONLY", "TOTAL_H"]
-        if names[0] != "OBJECTID":
-            return FakeRows(names, [(r["name"], tot[r["name"]]) for r in ROWS])
-        return FakeRows(names, [(r["oid"], tot[r["name"]] + BONUS[0], r["name"] + "!") for r in ROWS])
-    if "BAD SQL" in sql.upper():
-        raise RuntimeError("ORA-00923: FROM keyword not found where expected")
-    return _q(self, sql, params, arraysize)
+    inner = next((k for k in KNOWN if "(%s)" % k in sql), None)
+    if inner is None:
+        if "BAD SQL" in sql.upper():
+            raise RuntimeError("ORA-00923: FROM keyword not found where expected")
+        return _q(self, sql, params, arraysize)
+    outs, geoms, rows = KNOWN[inner]
+    head = sql[:sql.index("(%s)" % inner)]
+    if "WHERE 1 = 0" in sql:
+        m = re.search(r'st_srid\(q\."(\w+)"\)', head)
+        if m and m.group(1) not in geoms:
+            raise RuntimeError("ORA-06553: PLS-306: wrong number or types of arguments in call to 'ST_SRID'")
+        return FakeRows(outs, [])
+    RUNS.append(inner)
+    if "st_asbinary" in head:                                        # result mode
+        cols = re.findall(r't\."(\w+)"', head)
+        g = cols[-1]
+        names = cols[:-2]
+        return FakeRows(names + ["W", "S"], [tuple(d[n] for n in names) + (d[g], 123456) for d in rows()])
+    cols = re.findall(r'q\."(\w+)"', head)
+    return FakeRows(cols, [tuple(d[c] for c in cols) for d in rows()])
 
 
 FakeConn.query = query
@@ -55,67 +86,115 @@ P.register_provider()
 B.set_parallel_degree(4)
 B.set_overview(True)
 
+
+def layer(sql, name="q"):
+    return QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stevw='1' stquery='%s'"
+                          % QF.encode(sql), name, "stgeometry")
+
+
 check("SQL stored safely in the source (newlines, quotes, trailing ';')",
-      QF.decode(QF.encode(USER_SQL)) == USER_SQL.rstrip(";")
-      and QF.decode(QgsDataSourceUri(QgsDataSourceUri("table=\"A\".\"B\" (S) stquery='%s'" % QF.encode(USER_SQL))
-                                     .uri(False)).param("stquery")) == USER_SQL.rstrip(";"))
-uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1' stquery='%s'" % QF.encode(USER_SQL)
-lyr = QgsVectorLayer(uri, "q", "stgeometry")
-flds = lyr.fields()
-check("query layer valid, extra columns typed (TOTAL_H double, TAG text)",
-      lyr.isValid() and flds.indexOf("TOTAL_H") >= 0 and flds.field("TOTAL_H").typeName() == "query"
-      and flds.field("TOTAL_H").isNumeric() and not flds.field("TAG").isNumeric(), str(flds.names()))
-tot = {}
-for r in ROWS:
-    tot[r["name"]] = tot.get(r["name"], 0.0) + r["height"]
-feats = list(lyr.getFeatures())
-check("every feature gets the total of all features with the same name",
-      len(feats) == len(ROWS) and all(abs(f["TOTAL_H"] - tot[f["NAME"]]) < 1e-9 and f["TAG"] == f["NAME"] + "!"
-                                      for f in feats), "%d features" % len(feats))
+      QF.decode(QF.encode(KEY_SQL)) == KEY_SQL.rstrip(";")
+      and QF.decode(QgsDataSourceUri(QgsDataSourceUri("table=\"A\".\"B\" (S) stquery='%s'" % QF.encode(KEY_SQL))
+                                     .uri(False)).param("stquery")) == KEY_SQL.rstrip(";"))
+
+# ---- 1. key + WHERE: only the SQL's columns and records
+want = {r["oid"]: r for r in ROWS if r["height"] > 10}
 n0 = len(RUNS)
+lyr = layer(KEY_SQL)
+flds = lyr.fields()
+check("only the SQL's columns (OBJECTID, NAME, TOTAL_H, TAG - no HEIGHT/CREATED)",
+      lyr.isValid() and flds.names() == ["OBJECTID", "NAME", "TOTAL_H", "TAG"] and flds.field("TOTAL_H").isNumeric(),
+      str(flds.names()))
+feats = list(lyr.getFeatures())
+check("only the SQL's records (WHERE t.HEIGHT > 10), each with its values and shape",
+      sorted(f.id() for f in feats) == sorted(want) and all(
+          f["TOTAL_H"] == want[f.id()]["height"] and f["TAG"] == want[f.id()]["name"] + "!" and f.hasGeometry()
+          for f in feats), "%d of %d" % (len(feats), len(ROWS)))
+check("feature count = the SQL's records", lyr.featureCount() == len(want), str(lyr.featureCount()))
+reads = [s for s in SQL_LOG if "ST_ASBINARY" in s.upper() or ".points" in s]
+check("the simple WHERE is sent with every read (rows left out are not fetched)",
+      reads and "t.HEIGHT > 10" in reads[-1], reads[-1][-160:] if reads else "")
 ms = QgsMapSettings(); ms.setLayers([lyr]); ms.setDestinationCrs(lyr.crs()); ms.setExtent(lyr.extent())
 ms.setOutputSize(QSize(400, 300))
 job = QgsMapRendererSequentialJob(ms); job.start(); job.waitForFinished()
-some = list(lyr.getFeatures(QgsFeatureRequest().setSubsetOfAttributes(["TOTAL_H"], lyr.fields()).setLimit(50)))
-check("SQL ran once: drawing (parallel + overview) and reads do not run it again",
-      n0 == 1 and len(RUNS) == 1 and all(f["TOTAL_H"] is not None for f in some), "%d run(s)" % len(RUNS))
-name0 = ROWS[0]["name"]
-expr = '"TOTAL_H" = %r' % tot[name0]
-got = [f.id() for f in lyr.getFeatures(QgsFeatureRequest(QgsExpression(expr)))]
-check("filter on an extra column (evaluated locally, correct)",
-      sorted(got) == sorted(r["oid"] for r in ROWS if tot[r["name"]] == tot[name0]) and bool(got), "%d features" % len(got))
+check("SQL ran once: drawing (parallel + overview), reads and count do not run it again",
+      len(RUNS) == n0 + 1, "%d run(s)" % (len(RUNS) - n0))
+oid = sorted(want)[0]
+got = [f.id() for f in lyr.getFeatures(QgsFeatureRequest(QgsExpression('"TOTAL_H" = %r' % want[oid]["height"])))]
+check("filter on a SQL column", sorted(got) == sorted(k for k, r in want.items() if r["height"] == want[oid]["height"]),
+      "%d" % len(got))
 i = flds.indexOf("TOTAL_H")
-check("min / max / unique values of an extra column",
-      lyr.maximumValue(i) == max(tot.values()) and lyr.minimumValue(i) == min(tot.values())
-      and set(lyr.uniqueValues(i)) == set(tot.values()))
+check("min / max of a SQL column", lyr.minimumValue(i) == min(r["height"] for r in want.values())
+      and lyr.maximumValue(i) == max(r["height"] for r in want.values()))
+check("a feature left out by the SQL is not found by id",
+      not list(lyr.getFeatures(QgsFeatureRequest(next(r["oid"] for r in ROWS if r["height"] <= 10)))))
 BONUS[0] = 1000.0
 lyr.reload()
-check("reload runs the SQL again (fresh values)", len(RUNS) == 2
-      and abs(next(lyr.getFeatures(QgsFeatureRequest(ROWS[0]["oid"])))["TOTAL_H"] - (tot[name0] + 1000)) < 1e-9)
+check("reload runs the SQL again (fresh values)", len(RUNS) == n0 + 2
+      and next(lyr.getFeatures(QgsFeatureRequest(oid)))["TOTAL_H"] == want[oid]["height"] + 1000)
 BONUS[0] = 0.0
 
-bad = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode(
-    "SELECT t.NAME AS NAME_ONLY, SUM(t.HEIGHT) OVER (PARTITION BY t.NAME) AS TOTAL_H FROM GIS.BLDG t"), "b", "stgeometry")
-check("query without the key column -> clear message", not bad.isValid()
-      and "must return the key column OBJECTID or a layer column" in P.LAST_ERRORS.get("GIS.BLDG", ""), P.LAST_ERRORS.get("GIS.BLDG", ""))
-bad = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode("BAD SQL"), "b", "stgeometry")
+# ---- 2. one row per name (GROUP BY), joined by NAME
+gl = layer(GROUP_SQL)
+gf = list(gl.getFeatures())
+gw = {r["oid"]: r for r in ROWS if r["height"] > 20}
+check("GROUP BY name: OBJECTID, NAME, TOTAL_H; only names the SQL returned",
+      gl.isValid() and gl.fields().names() == ["OBJECTID", "NAME", "TOTAL_H"]
+      and sorted(f.id() for f in gf) == sorted(gw) and all(f["TOTAL_H"] == gw[f.id()]["height"] for f in gf),
+      "%s %d" % (gl.fields().names(), len(gf)))
+
+check("GROUP BY name: its WHERE also filters the features (roads that failed it never get a total)",
+      "t.HEIGHT > 20" in gl.dataProvider()._read_where() and 'NAME" IS NOT NULL' in gl.dataProvider()._read_where(),
+      gl.dataProvider()._read_where())
+
+# ---- 3. join with another table + spatial test (buildings intersecting sites)
+sl = layer(SPATIAL_SQL)
+sf = list(sl.getFeatures())
+check("spatial join (st_intersects with SITES): those buildings, with the site's column",
+      sl.isValid() and sl.fields().names() == ["OBJECTID", "SITE"]
+      and sorted(f.id() for f in sf) == [r["oid"] for r in ROWS if r["oid"] % 7 == 0]
+      and all(f["SITE"] == "site %d" % (f.id() % 3) and f.hasGeometry() for f in sf), "%d" % len(sf))
+reads = [s for s in SQL_LOG if "ST_ASBINARY" in s.upper() or ".points" in s]
+check("few features: only their keys are read", '"OBJECTID" IN (' in reads[-1])
+
+# ---- 4. computed shape (st_buffer): result mode
+rl = layer(RESULT_SQL)
+rf = list(rl.getFeatures())
+check("computed shape (st_buffer): drawn from the SQL, id = OBJECTID, polygons",
+      rl.isValid() and rl.fields().names() == ["OBJECTID"] and sorted(f.id() for f in rf) == list(range(1, 21))
+      and all(f.hasGeometry() and f.geometry().area() > 0 for f in rf)
+      and QgsWkbTypes.geometryType(rl.wkbType()) == QgsWkbTypes.geometryType(QgsWkbTypes.parseType("Polygon")),
+      "%d %s" % (len(rf), QgsWkbTypes.displayString(rl.wkbType())))
+b = rf[0].geometry().boundingBox()
+inview = [f.id() for f in rl.getFeatures(QgsFeatureRequest().setFilterRect(b))]
+check("computed shape: map view filter, extent and count", rf[0].id() in inview and len(inview) < 20
+      and rl.extent().contains(b) and rl.featureCount() == 20, "%d in view" % len(inview))
+n1 = len(RUNS)
+rl.reload()
+check("computed shape: reload runs the SQL again", len(RUNS) == n1 + 1 and rl.featureCount() == 20)
+
+# ---- errors
+bad = layer(NOKEY_SQL, "b")
+check("no key, no table column, no shape -> clear message", not bad.isValid()
+      and "must return the key column OBJECTID" in P.LAST_ERRORS.get("GIS.BLDG", ""), P.LAST_ERRORS.get("GIS.BLDG", ""))
+bad = layer("BAD SQL", "b")
 check("SQL error -> Oracle's reason", not bad.isValid() and "ORA-00923" in P.LAST_ERRORS.get("GIS.BLDG", ""))
 
-# ---- faster form: one row per name (GROUP BY), joined to the layer by that column
-GSQL = "SELECT t.NAME, SUM(t.HEIGHT) AS TOTAL_H FROM \"GIS\".\"BLDG\" t GROUP BY t.NAME"
-n0 = len(RUNS)
-gl = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode(GSQL), "g", "stgeometry")
-gf = list(gl.getFeatures())
-check("GROUP BY name: one row per name sent, every feature gets its name's total",
-      gl.isValid() and len(RUNS) == n0 + 1 and len(GROUPED) == len(set(r["name"] for r in ROWS)) and len(gf) == len(ROWS)
-      and all(abs(f["TOTAL_H"] - tot[f["NAME"]]) < 1e-9 for f in gf),
-      "%d rows for %d features" % (len(GROUPED), len(gf)))
-check("GROUP BY name: join column not added twice, only TOTAL_H extra",
-      gl.fields().names().count("NAME") == 1 and gl.fields().count() == lyr.fields().count() - 1, str(gl.fields().names()))
-gl.reload()
-check("GROUP BY name: reload runs it again", len(RUNS) == n0 + 2)
+# ---- the SQL text
+an = QF.analyze(SPATIAL_SQL, "GIS", "BLDG", ["OBJECTID", "NAME", "SHAPE"])
+check("analysis: b.OBJECTID is the layer's column, s.SITE is not; no WHERE pushed for a join",
+      an["items"] == [("OBJECTID", "OBJECTID"), ("SITE", None)] and an["where"] is None, str(an))
+an = QF.analyze("select t.objectid, t.name from gis.bldg t -- c\nwhere t.name like 'a,b' and rownum < 5",
+                "GIS", "BLDG", ["OBJECTID", "NAME"])
+check("analysis: lower case, comments, commas in strings; ROWNUM never pushed",
+      [x[1] for x in an["items"]] == ["OBJECTID", "NAME"] and an["where"] is None, str(an))
 
-# ---- dialog: Query layer button, template, layer added with ' query' in its name
+an = QF.analyze("SELECT r.NAME, SUM(r.SHAPE.len) AS L FROM GIS.ROADS r WHERE r.KIND = 'r.x' AND r.LEN > 2 "
+                "GROUP BY r.NAME ORDER BY 2", "GIS", "ROADS", ["OBJECTID", "NAME", "KIND", "LEN", "SHAPE"])
+check("analysis: another alias -> rewritten to t. (not inside strings); ORDER BY not in the WHERE",
+      an["where"] == "t.KIND = 'r.x' AND t.LEN > 2" and an["items"][0] == ("NAME", "NAME"), str(an))
+
+# ---- dialog: Query layer button, template, Edit query
 from qgis.PyQt.QtWidgets import QTreeWidgetItem
 from qgis.core import QgsProject
 from src import dialog as DL
@@ -134,11 +213,42 @@ tpl = dlg._query_template(it)
 check("template: one row per name (GROUP BY), stored length of the shape, versioned view",
       tpl.startswith("SELECT t.NAME,") and "SUM(t.SHAPE.len) AS TOTAL_LEN" in tpl and "GROUP BY t.NAME" in tpl
       and '"GIS"."BLDG_EVW" t' in tpl, tpl.replace("\n", " | "))
-ql = dlg.query_layer(USER_SQL, ask=False)
+ql = dlg.query_layer(KEY_SQL, ask=False)
 check("Query layer button: layer added, named ' query', SQL kept in the saved source",
       ql is not None and ql.name().endswith(" query") and ql.id() in QgsProject.instance().mapLayers()
-      and QF.decode(QgsDataSourceUri(ql.source()).param("stquery")) == USER_SQL.rstrip(";")
-      and ql.fields().indexOf("TOTAL_H") >= 0, ql.name() if ql else "")
+      and QF.decode(QgsDataSourceUri(ql.source()).param("stquery")) == KEY_SQL.rstrip(";"), ql.name() if ql else "")
 check("Query layer button has a tooltip", len(dlg.btn_query.toolTip()) > 20)
+answers = [GROUP_SQL]
+DL.ask_sql = lambda *a: answers.pop(0) if answers else None
+name = ql.name()
+ok = DL.edit_query(ql)
+check("Edit query: same layer and name, new columns and records",
+      ok and ql.isValid() and ql.name() == name and ql.fields().names() == ["OBJECTID", "NAME", "TOTAL_H"]
+      and ql.featureCount() == len(gw), "%s %s" % (ql.fields().names(), ql.featureCount()))
+answers[:] = ["BAD SQL", None]
+shown = []
+DL.QMessageBox.warning = staticmethod(lambda *a: shown.append(a[2]))
+ok = DL.edit_query(ql)
+check("Edit query with a wrong SQL: Oracle's reason shown, layer kept as it was",
+      not ok and shown and "ORA-00923" in shown[0] and ql.isValid() and ql.fields().names() == ["OBJECTID", "NAME", "TOTAL_H"],
+      str(shown)[:120])
+
+# ---- SQL editor auto-complete
+from src.sqledit import SqlEdit, Catalog
+from qgis.PyQt.QtGui import QTextCursor
+cat = Catalog(FAKE, "GIS", "BLDG")
+ed = SqlEdit(None, cat)
+ed.setPlainText('SELECT b.OBJECTID FROM "GIS"."BLDG_EVW" b WHERE b.NA')
+c = ed.textCursor()
+c.movePosition(QTextCursor.MoveOperation.End if hasattr(QTextCursor, "MoveOperation") else QTextCursor.End)
+ed.setTextCursor(c)
+ed.show_completions()
+check("auto-complete: columns of the table after its alias (b.NA -> NAME)",
+      ed.completer.completionCount() >= 1 and ed.completer.currentCompletion() == "NAME", ed.completer.currentCompletion())
+ed.insert_completion("NAME")
+check("auto-complete: the choice replaces what was typed", ed.toPlainText().endswith("WHERE b.NAME"), ed.toPlainText()[-20:])
+check("auto-complete: Esri functions after sde., parts of the shape after SHAPE., keywords and functions",
+      "st_intersects" in ed.words("sde") and "len" in ed.words("SHAPE") and "GROUP" in ed.words(None)
+      and "SUM" in ed.words(None) and "OBJECTID" in ed.words(None))
 print("\n%d/%d passed" % (sum(res), len(res)))
 app.exitQgis()

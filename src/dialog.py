@@ -69,6 +69,76 @@ def show_text(parent, title, text):
     _exec(d)
 
 
+QUERY_TIP = ("Oracle SQL, like a QGIS query layer: the layer has exactly the columns and records it returns. "
+             "Return the table's key (e.g. OBJECTID) or the table columns to join on (e.g. one row per NAME, "
+             "fastest); joins and spatial tests work, e.g. WHERE sde.st_intersects(b.SHAPE, s.SHAPE) = 1. A computed "
+             "shape (sde.st_buffer, st_intersection...) is drawn too. t.SHAPE.len / t.SHAPE.area: length / area "
+             "Esri stores with each shape, in layer units. Replace NAME with your column.")
+
+
+def ask_sql(parent, title, sql, ok_text, ok_tip, catalog=None):
+    """SQL editor for a query layer (auto-complete from the connection) -> the SQL, or None when cancelled."""
+    from .sqledit import SqlEdit
+    d = QDialog(parent)
+    d.setWindowTitle(title)
+    d.resize(680, 300)
+    lay = QVBoxLayout(d)
+    ed = SqlEdit(d, catalog)
+    ed.setPlainText(sql)
+    ed.setToolTip(QUERY_TIP + " Ctrl+Space: suggestions (tables, columns after t., functions after sde.).")
+    lay.addWidget(ed)
+    row = QHBoxLayout()
+    row.addStretch(1)
+    ok = QPushButton(ok_text, d)
+    ok.setToolTip(ok_tip)
+    ok.setDefault(True)
+    cancel = QPushButton("Cancel", d)
+    cancel.setToolTip("Close without changes.")
+    ok.clicked.connect(d.accept)
+    cancel.clicked.connect(d.reject)
+    row.addWidget(ok)
+    row.addWidget(cancel)
+    lay.addLayout(row)
+    if not _exec(d):
+        return None
+    return ed.toPlainText()
+
+
+def edit_query(layer, parent=None):
+    """Layer menu > Edit query...: change the SQL of a query layer in place (style and name kept)."""
+    from qgis.core import QgsDataProvider
+    from . import queryfields as QF
+    u = QgsDataSourceUri(layer.source())
+    if not u.hasParam("stquery"):
+        return False
+    old_source = layer.source()
+    sql = QF.decode(u.param("stquery"))
+    catalog = None
+    try:
+        from .sqledit import Catalog
+        catalog = Catalog(B.get_backend(u), u.schema().strip('"'), u.table().strip('"'))
+    except Exception:
+        pass
+    while True:
+        sql = ask_sql(parent, "Edit query - %s" % layer.name(), sql, "Update", "Run this SQL for the layer.", catalog)
+        if sql is None:
+            return False
+        u = QgsDataSourceUri(old_source)
+        u.removeParam("stquery")
+        u.setParam("stquery", QF.encode(sql))
+        with _Busy():
+            layer.setDataSource(u.uri(False), layer.name(), PROVIDER_KEY, QgsDataProvider.ProviderOptions())
+        if layer.isValid():
+            from .valuemaps import apply_value_maps
+            apply_value_maps(layer)
+            layer.triggerRepaint()
+            return True
+        err = LAST_ERRORS.get("%s.%s" % (u.schema().strip('"'), u.table().strip('"')), "invalid SQL")
+        with _Busy():
+            layer.setDataSource(old_source, layer.name(), PROVIDER_KEY, QgsDataProvider.ProviderOptions())
+        QMessageBox.warning(parent, "Edit query", err)
+
+
 class AddLayerDialog(QDialog):
     """Three tabs: Layers (list + add, with the options fixed when a layer is added), General settings
     (applied at once to every ST Geometry layer in the project) and Scheme (feature classes, fields,
@@ -707,10 +777,7 @@ class AddLayerDialog(QDialog):
         from .valuemaps import apply_value_maps
         apply_value_maps(layer)
 
-    QUERY_TIP = ("Oracle SQL returning a layer column to join on (e.g. one row per name, fastest) or the key column "
-                 "(one row per feature), plus your extra columns. It runs once when the layer loads. t.SHAPE.len is "
-                 "the length Esri stores with each shape, in the layer units (degrees for EPSG:4326); t.SHAPE.area "
-                 "the area. Replace NAME with your column.")
+    QUERY_TIP = QUERY_TIP
 
     def _query_template(self, it):
         owner, table, geom = it.text(0), it.text(1), it.text(2)
@@ -730,7 +797,7 @@ class AddLayerDialog(QDialog):
                 "GROUP BY t.NAME" % (geom, rel))
 
     def query_layer(self, sql=None, ask=True):
-        """Query layer: the selected table + extra columns from the user's SQL (read once, kept by key)."""
+        """Query layer: the selected table's features and columns as the user's SQL returns them."""
         items = self._selected()
         if not items:
             self.status.setText("Select a table first.")
@@ -739,29 +806,11 @@ class AddLayerDialog(QDialog):
         sql = sql or self._query_template(it)
         while True:
             if ask:
-                d = QDialog(self)
-                d.setWindowTitle("Query layer - %s" % it.text(1))
-                d.resize(640, 260)
-                lay = QVBoxLayout(d)
-                ed = QPlainTextEdit(d)
-                ed.setPlainText(sql)
-                ed.setToolTip(self.QUERY_TIP)
-                lay.addWidget(ed)
-                row = QHBoxLayout()
-                row.addStretch(1)
-                ok = QPushButton("Add", d)
-                ok.setToolTip("Add the layer with these extra columns.")
-                ok.setDefault(True)
-                cancel = QPushButton("Cancel", d)
-                cancel.setToolTip("Close without adding a layer.")
-                ok.clicked.connect(d.accept)
-                cancel.clicked.connect(d.reject)
-                row.addWidget(ok)
-                row.addWidget(cancel)
-                lay.addLayout(row)
-                if not _exec(d):
+                from .sqledit import Catalog
+                cat = Catalog(B.get_backend(self._conn_uri()), it.text(0), it.text(1))
+                sql = ask_sql(self, "Query layer - %s" % it.text(1), sql, "Add", "Add the layer defined by this SQL.", cat)
+                if sql is None:
                     return None
-                sql = ed.toPlainText()
             with _Busy():
                 try:
                     layer = self._make_layer(it, query=sql)

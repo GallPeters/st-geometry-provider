@@ -294,9 +294,9 @@ class FakeConn(B._ConnBase):
             rows = [r for r in rows if r["oid"] == p["k"]]
         elif m:
             rows = [r for r in rows if r["oid"] == int(m.group(1))]
-        m = re.search(r'"OBJECTID" IN \(([0-9,]+)\)', s)
-        if m:
-            ids = set(int(i) for i in m.group(1).split(","))
+        found = re.findall(r'"OBJECTID" IN \(([0-9,]+)\)', s)
+        if found:
+            ids = set(int(i) for g in found for i in g.split(","))
             rows = [r for r in rows if r["oid"] in ids]
         for op, v in re.findall(r'"OBJECTID" (<|>=) (\d+)', s):
             v = int(v)
