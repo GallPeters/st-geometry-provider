@@ -207,6 +207,16 @@ def run(conn_uri, owner, table, geom, progress=None):
                     _evw_placement(add, conn, ev, owner, table, geom, label, how.startswith("hybrid ("))
                 except Exception as e:
                     add(PROBLEM, "Versioned view placement", "check failed: %s" % explain(e))
+        # ---- 9a. which version the versioned views show
+        if has_evw and int(has_evw[0]):
+            vi = B.VERSION_INFO.get(id(be), "")
+            if vi.startswith("set"):
+                add(OK, "Version", "sessions are set to the current DEFAULT version (same as ArcGIS on DEFAULT)")
+            elif vi.startswith("failed"):
+                add(WARN, "Version", "cannot set the DEFAULT version (%s) - edits posted while QGIS is open show "
+                    "after a restart" % vi[8:])
+            else:
+                add(INFO, "Version", "no versions found in SDE.VERSIONS - nothing to set")
         # ---- 9b. features the user selected on the map (e.g. buildings drawn in the sea)
         try:
             _sea_probe(add, conn, owner, table, geom, label, be)

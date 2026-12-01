@@ -158,6 +158,15 @@ check("feature drawn far away -> PROBLEM, F/R = 0, distance k5", by["Selected fe
 QgsProject.instance().removeMapLayer(ul.id())
 qgis.utils.iface = None
 
+B.VERSION_INFO[id(FAKE)] = "set SDE.DEFAULT"
+out, by = run()
+check("version set -> OK line", by["Version"][0] == "OK" and "current DEFAULT" in by["Version"][1])
+B.VERSION_INFO[id(FAKE)] = "failed: ORA-06550: PLS-00201"
+out, by = run()
+check("version cannot be set -> WARNING, says a restart shows posted edits",
+      by["Version"][0] == "WARNING" and "restart" in by["Version"][1], by["Version"][1])
+B.VERSION_INFO.pop(id(FAKE), None)
+
 P.STALE[0] = True
 out, by = run()
 check("older copy still active -> 'restart QGIS'", by["Plugin"][0] == "PROBLEM" and "restart QGIS" in by["Plugin"][1])

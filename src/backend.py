@@ -518,6 +518,11 @@ def apply_default_version(be, c):
     except Exception as e:
         be.version_name = ""
         VERSION_INFO[id(be)] = "failed: %s" % str(e).splitlines()[0][:150]
+        try:
+            log("versioned views: the session could not be set to the current DEFAULT version (%s) - edits posted "
+                "while QGIS is open show after a restart" % VERSION_INFO[id(be)][8:], "warning")
+        except Exception:
+            pass
 
 
 class _ConnBase(object):
