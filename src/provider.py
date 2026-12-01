@@ -989,6 +989,9 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._evw_srid = None
         self._evw_transform = False
         self._desc = []
+        self._qsql = None                 # query layer: user SQL adding columns by key (see queryfields.py)
+        self._qdata = {}
+        self._qfields = []
         self._ext_refresh = None
         try:
             t0 = time.time()
@@ -1108,6 +1111,22 @@ class StGeometryProvider(QgsVectorDataProvider):
                 for d in self._desc:
                     self._fields.append(QgsField(d.name, C.make_field_type("string"), "description"))
                 DOMAIN_INFO[self._label.upper()] = doms            # valuemaps looks up OWNER.TABLE upper-case
+            # ---- query layer: extra columns from the user's SQL, read once and kept by key
+            if u.hasParam("stquery") and u.param("stquery"):
+                from . import queryfields as QF
+                try:
+                    self._qsql = QF.decode(u.param("stquery"))
+                    qn, qk, data = QF.run(conn, self._qsql, key)
+                except ValueError as e:
+                    raise RuntimeError("Query layer: %s." % e)
+                except Exception as e:
+                    raise RuntimeError("Query layer SQL failed: %s" % str(e).splitlines()[0][:300])
+                self._qdata = data
+                self._qfields = QF.make_fields(qn, qk, data, [f.name() for f in self._fields], self._key_index)
+                for f in self._qfields:
+                    self._fields.append(QgsField(f.name, C.make_field_type(f.kind), "query"))
+                self._desc = list(self._desc) + self._qfields
+                C.log("%s: query layer - %d extra column(s) for %d feature(s)" % (self._label, len(qn), len(data)))
             if u.hasParam("stkeys"):
                 try:
                     lo, hi = u.param("stkeys").split(",")
@@ -1705,8 +1724,31 @@ class StGeometryProvider(QgsVectorDataProvider):
                     conn.close()
         return self._count
 
+    def reloadData(self):  # noqa: N802
+        """Layer > Reload: QGIS's reloadData() does not reach a Python reloadProviderData() - do it here."""
+        self.reloadProviderData()
+        try:
+            self.dataChanged.emit()
+        except Exception:
+            pass
+
     def reloadProviderData(self):  # noqa: N802
         self._count = None
+        if self._qsql and self._valid:                       # query layer: run the SQL again
+            from . import queryfields as QF
+            conn = None
+            try:
+                conn = self._backend.acquire()
+                qn, qk, data = QF.run(conn, self._qsql, self._key)
+                if len(qn) == len(self._qfields):
+                    self._qdata.clear()
+                    self._qdata.update(data)
+                    QF.refresh_values(self._qfields, self._qdata)
+            except Exception as e:
+                C.log("%s: query layer reload failed: %s" % (self._label, e), "warning")
+            finally:
+                if conn is not None:
+                    conn.close()
 
     def subsetString(self):  # noqa: N802
         return self._subset
@@ -1737,6 +1779,10 @@ class StGeometryProvider(QgsVectorDataProvider):
         return True
 
     def _column_stat(self, fieldIndex, sql_fn):  # noqa: N803
+        nd = len(self._cols) + len(self._desc) - len(self._qfields)
+        if self._valid and self._qfields and nd <= fieldIndex < nd + len(self._qfields):
+            vals = self._qfields[fieldIndex - nd].values              # query layer column: from the kept values
+            return (vals[0] if sql_fn == "MIN" else vals[-1]) if vals else None
         if not self._valid or fieldIndex < 0 or fieldIndex >= len(self._cols):
             return None
         conn = None

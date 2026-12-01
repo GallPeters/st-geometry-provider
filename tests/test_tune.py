@@ -53,8 +53,8 @@ check("Layers tab: list, add and the load-time options shown (not hidden)",
       all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as, dlg.arcs))
       and not dlg.parallel.isVisible() and not dlg.btn_test.isVisible())
 from qgis.PyQt.QtWidgets import QPushButton as _PB, QToolButton as _TB, QLabel as _LB
-check("minimal: only List tables, Add, Fastest settings, Run tests, Refresh buttons; no tool menu, no Close",
-      sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Fastest settings", "List tables", "Refresh", "Run tests"]
+check("minimal: only List tables, Add, Query layer, Fastest settings, Run tests, Refresh buttons; no tool menu, no Close",
+      sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Fastest settings", "List tables", "Query layer", "Refresh", "Run tests"]
       and not [b for b in dlg.findChildren(_TB) if b.text()] and not any(hasattr(dlg, n) for n in ("tune", "benchmark", "diagnostics")),
       str(sorted(b.text() for b in dlg.findChildren(_PB))))
 from qgis.PyQt.QtWidgets import (QComboBox as _CB, QCheckBox as _CK, QSpinBox as _SB, QDoubleSpinBox as _DSB,

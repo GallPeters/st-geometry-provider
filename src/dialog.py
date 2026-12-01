@@ -125,6 +125,8 @@ class AddLayerDialog(QDialog):
         "arcs": "True curves (arcs): Off = ArcGIS densified shape (fastest); On = read the arcs, segmented by QGIS "
                 "or by the plugin (tolerance in General settings). Fixed for the layer once it is added.",
         "btn_add": "Add the selected tables to the map, with the options above.",
+        "btn_query": "Add the selected table with extra columns from your own SQL (e.g. the total length of all "
+                     "roads with the same name). The SQL runs once when the layer loads.",
         "parallel": "Oracle sessions used together for one big map read (1 = a single session). "
                     "Applies at once to every ST Geometry layer.",
         "scan_pct": "When the map view holds more than this share of a table's rows, the table is scanned instead "
@@ -214,12 +216,15 @@ class AddLayerDialog(QDialog):
         btns = QHBoxLayout()
         self.btn_add = QPushButton("Add")
         self.btn_add.setDefault(True)
+        self.btn_query = QPushButton("Query layer")
         btns.addStretch(1)
+        btns.addWidget(self.btn_query)
         btns.addWidget(self.btn_add)
         lay.addLayout(btns)
 
         self.btn_list.clicked.connect(self.list_tables)
         self.btn_add.clicked.connect(self.add_layers)
+        self.btn_query.clicked.connect(self.query_layer)
         self.search.textChanged.connect(self.apply_filter)
         self.tree.itemDoubleClicked.connect(lambda *a: self.add_layers())
         return w
@@ -673,10 +678,16 @@ class AddLayerDialog(QDialog):
             name += " (lines)" if ga == "boundary" else " (points)"
         return name
 
-    def _make_layer(self, it):
-        layer = QgsVectorLayer(self._layer_uri(it), it.text(1), PROVIDER_KEY)
+    def _make_layer(self, it, query=None):
+        uri = self._layer_uri(it)
+        if query:
+            from . import queryfields as QF
+            u = QgsDataSourceUri(uri)
+            u.setParam("stquery", QF.encode(query))
+            uri = u.uri(False)
+        layer = QgsVectorLayer(uri, it.text(1), PROVIDER_KEY)
         if layer.isValid():
-            name = self._layer_name(it.text(1), layer)
+            name = self._layer_name(it.text(1), layer) + (" query" if query else "")
             layer.setName(name)
             # re-create the layer from the provider's completed source (key, type, CRS, exact extent)
             # so the project saves it and reopening needs no detection at all
@@ -695,6 +706,80 @@ class AddLayerDialog(QDialog):
         """Option B (also applied automatically to every ST Geometry layer added to a project)."""
         from .valuemaps import apply_value_maps
         apply_value_maps(layer)
+
+    QUERY_TIP = ("One row per feature: the key column and your extra columns (Oracle SQL). It runs once when the "
+                 "layer loads. t.SHAPE.len is the length Esri stores with each shape, in the layer units "
+                 "(degrees for EPSG:4326); t.SHAPE.area the area. Replace NAME with your column.")
+
+    def _query_template(self, it):
+        owner, table, geom = it.text(0), it.text(1), it.text(2)
+        key, rel = "OBJECTID", '"%s"."%s"' % (owner, table)
+        try:
+            conn = B.get_backend(self._conn_uri()).acquire()
+            try:
+                r = conn.fetchone("SELECT rowid_column FROM sde.table_registry WHERE owner = :o AND table_name = :t",
+                                  {"o": owner, "t": table})
+                if r and r[0]:
+                    key = str(r[0])
+                v = conn.fetchone("SELECT COUNT(*) FROM all_views WHERE owner = :o AND view_name = :v",
+                                  {"o": owner, "v": table + "_EVW"})
+                if v and int(v[0]):
+                    rel = '"%s"."%s_EVW"' % (owner, table)
+            finally:
+                conn.close()
+        except Exception:
+            pass
+        return ("SELECT t.%s,\n       SUM(t.%s.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN\nFROM %s t"
+                % (key, geom, rel))
+
+    def query_layer(self, sql=None, ask=True):
+        """Query layer: the selected table + extra columns from the user's SQL (read once, kept by key)."""
+        items = self._selected()
+        if not items:
+            self.status.setText("Select a table first.")
+            return None
+        it = items[0]
+        sql = sql or self._query_template(it)
+        while True:
+            if ask:
+                d = QDialog(self)
+                d.setWindowTitle("Query layer - %s" % it.text(1))
+                d.resize(640, 260)
+                lay = QVBoxLayout(d)
+                ed = QPlainTextEdit(d)
+                ed.setPlainText(sql)
+                ed.setToolTip(self.QUERY_TIP)
+                lay.addWidget(ed)
+                row = QHBoxLayout()
+                row.addStretch(1)
+                ok = QPushButton("Add", d)
+                ok.setToolTip("Add the layer with these extra columns.")
+                ok.setDefault(True)
+                cancel = QPushButton("Cancel", d)
+                cancel.setToolTip("Close without adding a layer.")
+                ok.clicked.connect(d.accept)
+                cancel.clicked.connect(d.reject)
+                row.addWidget(ok)
+                row.addWidget(cancel)
+                lay.addLayout(row)
+                if not _exec(d):
+                    return None
+                sql = ed.toPlainText()
+            with _Busy():
+                try:
+                    layer = self._make_layer(it, query=sql)
+                except Exception as e:
+                    layer, err = None, str(e)
+                else:
+                    err = "" if layer.isValid() else LAST_ERRORS.get("%s.%s" % (it.text(0), it.text(1)), "invalid layer")
+            if layer is not None and layer.isValid():
+                QgsProject.instance().addMapLayer(layer)
+                self.status.setText("Query layer added.")
+                return layer
+            self.status.setText(err.splitlines()[0][:200] if err else "Query layer failed.")
+            if not ask:
+                return None
+            QMessageBox.warning(self, "Query layer", err)
 
     def add_layers(self):
         items = self._selected()

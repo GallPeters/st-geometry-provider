@@ -500,7 +500,17 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 *Add ST_Geometry Layer(s)…* opens one window with the connection on top and three tabs. The connection list shows every connection of `connections.json` (marked `[connections.json]`) and then the QGIS Oracle connections; the window opens on the one used last time. Each layer stores its own connection, so a project can mix connections.
 
-**Layers** - *List tables*, search, the table list and *Add*. The options below are fixed for each layer when it is added:
+**Layers** - *List tables*, search, the table list, *Query layer* and *Add*.
+
+*Query layer* adds the selected table with extra columns from your own Oracle SQL. The SQL returns one row per feature: the layer's key column (usually OBJECTID) and the extra columns. Example - the total length of all roads with the same name, in the layer units (degrees for EPSG:4326):
+
+```sql
+SELECT t.OBJECTID,
+       SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN
+FROM "GIS"."ROADS_EVW" t
+```
+
+`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. The SQL runs **once** when the layer loads (and again on *Layer → Reload*); the values are kept by key, so drawing, filters, labels and the attribute table cost nothing extra - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). The options below are fixed for each layer when it is added:
 
 | Option | Default | |
 |---|---|---|
