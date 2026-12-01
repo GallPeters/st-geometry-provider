@@ -77,12 +77,13 @@ class AddLayerDialog(QDialog):
     def __init__(self, iface, parent=None):
         super().__init__(parent)
         self.iface = iface
+        self._buddies = []
         self.setWindowTitle("ST Geometry Provider")
         self.resize(900, 620)
         lay = QVBoxLayout(self)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Connection:"))
+        row.addWidget(self._label("Connection:", "conn_combo"))
         self.conn_combo = QComboBox()
         row.addWidget(self.conn_combo, 1)
         lay.addLayout(row)
@@ -111,6 +112,67 @@ class AddLayerDialog(QDialog):
         self._select_last_connection()
         self.conn_combo.currentIndexChanged.connect(self._conn_changed)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self._set_tooltips()
+
+    TIPS = {
+        "conn_combo": "Oracle connection: from connections.json or from QGIS (Browser > Oracle).",
+        "search": "Filter the table list by owner or table name.",
+        "btn_list": "List the ST_GEOMETRY tables of this connection (limited to the schemas in connections.json).",
+        "tree": "Tables with an ST_GEOMETRY column. Select one or more; double-click adds a table.",
+        "chk_2d": "Load without Z / M values: smaller and faster. Fixed for the layer once it is added.",
+        "geom_as": "Polygon tables only: load as polygons, as their boundaries (lines) or as one point each "
+                   "(inside the polygon). Fixed for the layer once it is added.",
+        "arcs": "True curves (arcs): Off = ArcGIS densified shape (fastest); On = read the arcs, segmented by QGIS "
+                "or by the plugin (tolerance in General settings). Fixed for the layer once it is added.",
+        "btn_add": "Add the selected tables to the map, with the options above.",
+        "parallel": "Oracle sessions used together for one big map read (1 = a single session). "
+                    "Applies at once to every ST Geometry layer.",
+        "scan_pct": "When the map view holds more than this share of a table's rows, the table is scanned instead "
+                    "of using the spatial index (10 % is the measured break-even).",
+        "chk_ov": "Map drawing only: features smaller than the given pixel size are drawn as pixel squares, without "
+                  "fetching their geometry. Identify, selection and export stay exact.",
+        "ov_px": "Size in screen pixels below which a feature is drawn as a pixel square (fast overview).",
+        "chk_arcs": "Draw the arcs of layers added with Arcs on. Off = ArcGIS densified shape for every layer.",
+        "curve_type": "How arcs are cut into segments for layers added with 'On (plugin segments)'.",
+        "curve_val": "Segment tolerance: max angle in degrees, or max distance from the arc in metres.",
+        "btn_fast": "Set parallel sessions, plain scan and fast overview to the fastest values (arcs unchanged).",
+        "btn_test": "Check the table selected in the Layers tab on the database and report any problem. "
+                    "Select features on the map first to check where they are drawn.",
+        "sch_search": "Filter feature classes, tables and domains by name.",
+        "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
+        "sch_items": "Feature classes, tables and domains. Click one to see its details.",
+        "sch_grid": "Fields (rows) x subtypes (columns): the domain of each field in each subtype. "
+                    "Click a domain to see its values.",
+        "dom_grid": "Values of the selected domain.",
+    }
+    ITEM_TIPS = {
+        "geom_as": ["Load polygons as they are stored.", "Load the polygon boundaries (all rings) as lines.",
+                    "Load one point per polygon (centroid, kept inside the polygon)."],
+        "arcs": ["ArcGIS densified shape (fastest).", "Read the arcs; QGIS segments them when drawing.",
+                 "Read the arcs; the plugin segments them (tolerance in General settings)."],
+        "curve_type": ["Max angle between segments, in degrees.", "Max distance between arc and segments, in metres."],
+    }
+
+    def _set_tooltips(self):
+        """A short description on every option and button (and on the label next to it)."""
+        role = C.qenum(Qt, "ItemDataRole", "ToolTipRole")
+        for name, tip in self.TIPS.items():
+            getattr(self, name).setToolTip(tip)
+        for name, tips in self.ITEM_TIPS.items():
+            cb = getattr(self, name)
+            for i, t in enumerate(tips[:cb.count()]):
+                cb.setItemData(i, t, role)
+        for lbl, name in self._buddies:
+            lbl.setToolTip(self.TIPS[name])
+        for i, t in enumerate(("Add tables to the map.", "Settings applied at once to every ST Geometry layer.",
+                               "The geodatabase in ArcGIS terms: feature classes, tables, subtypes and domains.")):
+            self.tabs.setTabToolTip(i, t)
+
+    def _label(self, text, name):
+        """Label of an option: shows the option's tooltip too."""
+        lbl = QLabel(text)
+        self._buddies.append((lbl, name))
+        return lbl
 
     # ------------------------------------------------------------------ tab 1: layers
     def _layers_tab(self):
@@ -139,13 +201,13 @@ class AddLayerDialog(QDialog):
         self.geom_as = QComboBox()
         for v, t in (("", "Polygons"), ("boundary", "Lines"), ("point", "Points")):
             self.geom_as.addItem(t, v)
-        grid.addWidget(QLabel("Polygons as:"), 1, 0)
+        grid.addWidget(self._label("Polygons as:", "geom_as"), 1, 0)
         grid.addWidget(self.geom_as, 1, 1)
         self.arcs = QComboBox()
         self.arcs.addItem("Off", "off")
         self.arcs.addItem("On (QGIS segments)", "curves")
         self.arcs.addItem("On (plugin segments)", "segmentize")
-        grid.addWidget(QLabel("Arcs:"), 2, 0)
+        grid.addWidget(self._label("Arcs:", "arcs"), 2, 0)
         grid.addWidget(self.arcs, 2, 1)
         grid.setColumnStretch(1, 1)
         lay.addWidget(box)
@@ -170,13 +232,13 @@ class AddLayerDialog(QDialog):
         self.parallel = QSpinBox()
         self.parallel.setRange(1, 16)
         self.parallel.setValue(B.parallel_degree())
-        grid.addWidget(QLabel("Parallel sessions:"), 0, 0)
+        grid.addWidget(self._label("Parallel sessions:", "parallel"), 0, 0)
         grid.addWidget(self.parallel, 0, 1)
         self.scan_pct = QSpinBox()
         self.scan_pct.setRange(1, 100)
         self.scan_pct.setSuffix(" %")
         self.scan_pct.setValue(int(round(B.scan_percent())))
-        grid.addWidget(QLabel("Plain scan above:"), 1, 0)
+        grid.addWidget(self._label("Plain scan above:", "scan_pct"), 1, 0)
         grid.addWidget(self.scan_pct, 1, 1)
         self.chk_ov = QCheckBox("Fast overview below")
         self.chk_ov.setChecked(B.overview_enabled())
@@ -201,7 +263,7 @@ class AddLayerDialog(QDialog):
         self.curve_val.setDecimals(3)
         self.curve_val.setRange(0.001, 90.0)
         self.curve_val.setValue(cval)
-        grid.addWidget(QLabel("Arc segments:"), 4, 0)
+        grid.addWidget(self._label("Arc segments:", "curve_type"), 4, 0)
         grid.addWidget(self.curve_type, 4, 1)
         grid.addWidget(self.curve_val, 4, 2)
         grid.setColumnStretch(3, 1)

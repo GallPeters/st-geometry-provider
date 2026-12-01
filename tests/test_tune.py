@@ -57,6 +57,20 @@ check("minimal: only List tables, Add, Fastest settings, Run tests, Refresh butt
       sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Fastest settings", "List tables", "Refresh", "Run tests"]
       and not [b for b in dlg.findChildren(_TB) if b.text()] and not any(hasattr(dlg, n) for n in ("tune", "benchmark", "diagnostics")),
       str(sorted(b.text() for b in dlg.findChildren(_PB))))
+from qgis.PyQt.QtWidgets import (QComboBox as _CB, QCheckBox as _CK, QSpinBox as _SB, QDoubleSpinBox as _DSB,
+                                 QLineEdit as _LE, QTreeWidget as _TW, QTableWidget as _TBW)
+from qgis.PyQt.QtCore import Qt as _Qt
+_inputs = [w for k in (_PB, _CB, _CK, _SB, _DSB, _LE, _TW, _TBW) for w in dlg.findChildren(k)
+           if not isinstance(w.parent(), (_SB, _DSB, _CB))]
+_no_tip = [w.objectName() or w.__class__.__name__ + ":" + (getattr(w, "text", lambda: "")() or "") for w in _inputs
+           if len(w.toolTip().strip()) < 15]
+check("tooltips: every option, list and button describes itself", len(_inputs) >= 20 and not _no_tip,
+      "%d widgets, missing: %s" % (len(_inputs), _no_tip))
+_tr = _Qt.ItemDataRole.ToolTipRole
+check("tooltips: each choice of a list, each option label and each tab",
+      all(cb.itemData(i, _tr) for cb in (dlg.geom_as, dlg.arcs, dlg.curve_type) for i in range(cb.count()))
+      and all(l.toolTip() for l in dlg.findChildren(_LB) if l.text().endswith(":"))
+      and all(dlg.tabs.tabToolTip(i) for i in range(dlg.tabs.count())))
 check("minimal: no explanation texts (every label short)",
       all(len(l.text()) <= 25 for l in dlg.findChildren(_LB) if l is not dlg.status), str([l.text() for l in dlg.findChildren(_LB) if len(l.text()) > 25 and l is not dlg.status])[:120])
 check("options without a user choice are gone (driver, decoder, timing, EVW, type, domains, extent, _DESC)",
