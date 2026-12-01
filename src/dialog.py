@@ -707,20 +707,17 @@ class AddLayerDialog(QDialog):
         from .valuemaps import apply_value_maps
         apply_value_maps(layer)
 
-    QUERY_TIP = ("One row per feature: the key column and your extra columns (Oracle SQL). It runs once when the "
-                 "layer loads. t.SHAPE.len is the length Esri stores with each shape, in the layer units "
-                 "(degrees for EPSG:4326); t.SHAPE.area the area. Replace NAME with your column.")
+    QUERY_TIP = ("Oracle SQL returning a layer column to join on (e.g. one row per name, fastest) or the key column "
+                 "(one row per feature), plus your extra columns. It runs once when the layer loads. t.SHAPE.len is "
+                 "the length Esri stores with each shape, in the layer units (degrees for EPSG:4326); t.SHAPE.area "
+                 "the area. Replace NAME with your column.")
 
     def _query_template(self, it):
         owner, table, geom = it.text(0), it.text(1), it.text(2)
-        key, rel = "OBJECTID", '"%s"."%s"' % (owner, table)
+        rel = '"%s"."%s"' % (owner, table)
         try:
             conn = B.get_backend(self._conn_uri()).acquire()
             try:
-                r = conn.fetchone("SELECT rowid_column FROM sde.table_registry WHERE owner = :o AND table_name = :t",
-                                  {"o": owner, "t": table})
-                if r and r[0]:
-                    key = str(r[0])
                 v = conn.fetchone("SELECT COUNT(*) FROM all_views WHERE owner = :o AND view_name = :v",
                                   {"o": owner, "v": table + "_EVW"})
                 if v and int(v[0]):
@@ -729,8 +726,8 @@ class AddLayerDialog(QDialog):
                 conn.close()
         except Exception:
             pass
-        return ("SELECT t.%s,\n       SUM(t.%s.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN\nFROM %s t"
-                % (key, geom, rel))
+        return ("SELECT t.NAME,\n       SUM(t.%s.len) AS TOTAL_LEN\nFROM %s t\nWHERE t.NAME IS NOT NULL\n"
+                "GROUP BY t.NAME" % (geom, rel))
 
     def query_layer(self, sql=None, ask=True):
         """Query layer: the selected table + extra columns from the user's SQL (read once, kept by key)."""

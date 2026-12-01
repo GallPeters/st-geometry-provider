@@ -502,15 +502,19 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 
 **Layers** - *List tables*, search, the table list, *Query layer* and *Add*.
 
-*Query layer* adds the selected table with extra columns from your own Oracle SQL. The SQL returns one row per feature: the layer's key column (usually OBJECTID) and the extra columns. Example - the total length of all roads with the same name, in the layer units (degrees for EPSG:4326):
+*Query layer* adds the selected table with extra columns from your own Oracle SQL. The SQL returns a column to join on and the extra columns. Fastest: one row **per name** (or any layer column), joined to every feature with that name. Example - the total length of all roads with the same name, in the layer units (degrees for EPSG:4326):
 
 ```sql
-SELECT t.OBJECTID,
-       SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN
+SELECT t.NAME,
+       SUM(t.SHAPE.len) AS TOTAL_LEN
 FROM "GIS"."ROADS_EVW" t
+WHERE t.NAME IS NOT NULL
+GROUP BY t.NAME
 ```
 
-`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. The SQL runs **once** when the layer loads (and again on *Layer → Reload*); the values are kept by key, so drawing, filters, labels and the attribute table cost nothing extra - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). The options below are fixed for each layer when it is added:
+Oracle sends one row per name instead of one per road, and `GROUP BY` needs no sort (a window `OVER (PARTITION BY …)` sorts every row). One row per feature still works: return the key column (usually OBJECTID) instead, e.g. `SELECT t.OBJECTID, SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN FROM … t`. The key column wins when the SQL returns it; otherwise the first returned column that is a layer column is the join column (it is not added twice). Features with no matching row get NULL.
+
+`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. The SQL runs **once** when the layer loads (and again on *Layer → Reload*); the values are kept by the join column, so drawing, filters, labels and the attribute table cost nothing extra - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). The options below are fixed for each layer when it is added:
 
 | Option | Default | |
 |---|---|---|

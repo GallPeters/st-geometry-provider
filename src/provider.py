@@ -1116,17 +1116,18 @@ class StGeometryProvider(QgsVectorDataProvider):
                 from . import queryfields as QF
                 try:
                     self._qsql = QF.decode(u.param("stquery"))
-                    qn, qk, data = QF.run(conn, self._qsql, key)
+                    qn, qk, data, qjoin = QF.run(conn, self._qsql, key, names)
                 except ValueError as e:
                     raise RuntimeError("Query layer: %s." % e)
                 except Exception as e:
                     raise RuntimeError("Query layer SQL failed: %s" % str(e).splitlines()[0][:300])
                 self._qdata = data
-                self._qfields = QF.make_fields(qn, qk, data, [f.name() for f in self._fields], self._key_index)
+                self._qfields = QF.make_fields(qn, qk, data, [f.name() for f in self._fields],
+                                               names.index(qjoin), qjoin == key)
                 for f in self._qfields:
                     self._fields.append(QgsField(f.name, C.make_field_type(f.kind), "query"))
                 self._desc = list(self._desc) + self._qfields
-                C.log("%s: query layer - %d extra column(s) for %d feature(s)" % (self._label, len(qn), len(data)))
+                C.log("%s: query layer - %d extra column(s), %d row(s) joined by %s" % (self._label, len(qn), len(data), qjoin))
             if u.hasParam("stkeys"):
                 try:
                     lo, hi = u.param("stkeys").split(",")
@@ -1739,7 +1740,7 @@ class StGeometryProvider(QgsVectorDataProvider):
             conn = None
             try:
                 conn = self._backend.acquire()
-                qn, qk, data = QF.run(conn, self._qsql, self._key)
+                qn, qk, data, _j = QF.run(conn, self._qsql, self._key, [c.name for c in self._cols])
                 if len(qn) == len(self._qfields):
                     self._qdata.clear()
                     self._qdata.update(data)

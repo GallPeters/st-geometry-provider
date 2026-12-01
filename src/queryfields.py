@@ -2,10 +2,10 @@
 """
 Query layer: an ST Geometry layer plus extra columns from the user's own SQL.
 
-The SQL returns one row per feature: the layer's key column and any extra columns, e.g. the total length
-of all roads with the same name:
+The SQL returns the layer's key column and extra columns (one row per feature), or - faster - a layer
+column to join on and extra columns, e.g. one row per name with the total length of its roads:
 
-    SELECT t.OBJECTID, SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME) AS TOTAL_LEN FROM "GIS"."ROADS_EVW" t
+    SELECT t.NAME, SUM(t.SHAPE.len) AS TOTAL_LEN FROM "GIS"."ROADS_EVW" t WHERE t.NAME IS NOT NULL GROUP BY t.NAME
 
 It runs ONCE when the layer loads (and when it is reloaded); the values are kept by key, so drawing,
 panning and the attribute table cost nothing extra (unlike a QGIS virtual field with an aggregate, which is
@@ -82,30 +82,53 @@ def _norm(v, kind):
     return v
 
 
-def run(conn, sql, key):
-    """-> (names, kinds, {key: (values...)}). Raises ValueError with a plain reason."""
-    rows = conn.query(clean(sql))
+def run(conn, sql, key, cols=()):
+    """-> (names, kinds, {join value: (values...)}, join column).
+
+    Joined by the key column when the SQL returns it (one row per feature), otherwise by the first returned
+    column that is a layer column, e.g. one row per name:
+        SELECT t.NAME, SUM(t.SHAPE.len) AS TOTAL_LEN FROM ... t GROUP BY t.NAME
+    (far fewer rows to send than one per feature). Raises ValueError with a plain reason."""
+    rows = conn.query(clean(sql), None, 10000)
     try:
         names = list(rows.names)
-        if key.upper() not in names:
-            raise ValueError("the query must return the key column %s" % key)
-        ki = names.index(key.upper())
-        others = [i for i in range(len(names)) if i != ki]
+        up = [n.upper() for n in names]
+        if key.upper() in up:
+            ji, join = up.index(key.upper()), key
+        else:
+            layer = {c.upper(): c for c in cols}
+            ji = next((i for i, n in enumerate(up) if n in layer), -1)
+            if ji < 0:
+                raise ValueError("the query must return the key column %s or a layer column to join on" % key)
+            join = layer[up[ji]]
+        others = [i for i in range(len(names)) if i != ji]
         if not others:
-            raise ValueError("the query returns no column besides %s" % key)
+            raise ValueError("the query returns no column besides %s" % join)
+        by_key = join == key
         raw = {}
         for r in rows:
-            k = r[ki]
+            k = r[ji]
             if k is not None:
-                raw[int(k)] = tuple(r[i] for i in others)
+                raw[_jk(k, by_key)] = tuple(r[i] for i in others)
     finally:
         rows.close()
     kinds = [_kind(v[j] for v in raw.values()) for j in range(len(others))]
     data = {k: tuple(_norm(v[j], kinds[j]) for j in range(len(others))) for k, v in raw.items()}
-    return [names[i] for i in others], kinds, data
+    return [names[i] for i in others], kinds, data, join
 
 
-def make_fields(names, kinds, data, taken, key_index):
+def _jk(v, by_key):
+    """Join value: the integer key, or the column value as text (same on both sides)."""
+    if by_key:
+        return int(v)
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    elif isinstance(v, decimal.Decimal) and v == v.to_integral_value():
+        v = int(v)
+    return str(v)
+
+
+def make_fields(names, kinds, data, taken, src_index, by_key=True):
     """QueryField objects reading `data` (kept by reference: a reload refreshes it in place)."""
     out = []
     used = set(n.upper() for n in taken)
@@ -115,12 +138,12 @@ def make_fields(names, kinds, data, taken, key_index):
             name += "_Q"
         used.add(name.upper())
 
-        def fn(key, _sub, j=j, d=data):
+        def fn(key, _sub, j=j, d=data, bk=by_key):
             if key is None:
                 return None
-            v = d.get(int(key))
+            v = d.get(_jk(key, bk))
             return v[j] if v is not None else None
-        f = QueryField(name, key_index, fn, k)
+        f = QueryField(name, src_index, fn, k)
         out.append(f)
     refresh_values(out, data)
     return out

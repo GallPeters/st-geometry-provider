@@ -25,7 +25,17 @@ BONUS = [0.0]
 _q = FakeConn.query
 
 
+GROUPED = []
+
+
 def query(self, sql, params=None, arraysize=1000):
+    if "GROUP BY T.NAME" in sql.upper():
+        RUNS.append(sql)
+        tot = {}
+        for r in ROWS:
+            tot[r["name"]] = tot.get(r["name"], 0.0) + r["height"]
+        GROUPED[:] = [(n, v) for n, v in tot.items()]
+        return FakeRows(["NAME", "TOTAL_H"], GROUPED)
     if "OVER (PARTITION BY" in sql.upper():
         RUNS.append(sql)
         tot = {}
@@ -87,9 +97,23 @@ BONUS[0] = 0.0
 bad = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode(
     "SELECT t.NAME AS NAME_ONLY, SUM(t.HEIGHT) OVER (PARTITION BY t.NAME) AS TOTAL_H FROM GIS.BLDG t"), "b", "stgeometry")
 check("query without the key column -> clear message", not bad.isValid()
-      and "must return the key column OBJECTID" in P.LAST_ERRORS.get("GIS.BLDG", ""), P.LAST_ERRORS.get("GIS.BLDG", ""))
+      and "must return the key column OBJECTID or a layer column" in P.LAST_ERRORS.get("GIS.BLDG", ""), P.LAST_ERRORS.get("GIS.BLDG", ""))
 bad = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode("BAD SQL"), "b", "stgeometry")
 check("SQL error -> Oracle's reason", not bad.isValid() and "ORA-00923" in P.LAST_ERRORS.get("GIS.BLDG", ""))
+
+# ---- faster form: one row per name (GROUP BY), joined to the layer by that column
+GSQL = "SELECT t.NAME, SUM(t.HEIGHT) AS TOTAL_H FROM \"GIS\".\"BLDG\" t GROUP BY t.NAME"
+n0 = len(RUNS)
+gl = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode(GSQL), "g", "stgeometry")
+gf = list(gl.getFeatures())
+check("GROUP BY name: one row per name sent, every feature gets its name's total",
+      gl.isValid() and len(RUNS) == n0 + 1 and len(GROUPED) == len(set(r["name"] for r in ROWS)) and len(gf) == len(ROWS)
+      and all(abs(f["TOTAL_H"] - tot[f["NAME"]]) < 1e-9 for f in gf),
+      "%d rows for %d features" % (len(GROUPED), len(gf)))
+check("GROUP BY name: join column not added twice, only TOTAL_H extra",
+      gl.fields().names().count("NAME") == 1 and gl.fields().count() == lyr.fields().count() - 1, str(gl.fields().names()))
+gl.reload()
+check("GROUP BY name: reload runs it again", len(RUNS) == n0 + 2)
 
 # ---- dialog: Query layer button, template, layer added with ' query' in its name
 from qgis.PyQt.QtWidgets import QTreeWidgetItem
@@ -107,8 +131,8 @@ it = QTreeWidgetItem(["GIS", "BLDG", "SHAPE", "3000"])
 dlg.tree.addTopLevelItem(it)
 it.setSelected(True)
 tpl = dlg._query_template(it)
-check("template: key, stored length of the shape, versioned view",
-      tpl.startswith("SELECT t.OBJECTID,") and "SUM(t.SHAPE.len) OVER (PARTITION BY t.NAME)" in tpl
+check("template: one row per name (GROUP BY), stored length of the shape, versioned view",
+      tpl.startswith("SELECT t.NAME,") and "SUM(t.SHAPE.len) AS TOTAL_LEN" in tpl and "GROUP BY t.NAME" in tpl
       and '"GIS"."BLDG_EVW" t' in tpl, tpl.replace("\n", " | "))
 ql = dlg.query_layer(USER_SQL, ask=False)
 check("Query layer button: layer added, named ' query', SQL kept in the saved source",
