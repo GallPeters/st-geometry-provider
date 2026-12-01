@@ -172,7 +172,7 @@ def _ident(t):
 def analyze(sql, owner, table, colnames):
     """What the SELECT list and FROM say: {items: [(output name, layer column or None)] or None,
     where: one-table WHERE that may be sent with every read, or None}."""
-    res = {"items": None, "where": None}
+    res = {"items": None, "where": None, "exact": False}
     s = _strip_comments(clean(sql))
     m = _mask(s)
     mu = m.upper()
@@ -249,6 +249,12 @@ def analyze(sql, owner, table, colnames):
                     wtext = _requalify(wtext, quals)
             if wtext:
                 res["where"] = wtext
+    # every row of the table that passes the WHERE is in the result (one table, no HAVING / limits):
+    # the layer's count is a plain COUNT(*) with that WHERE
+    simple = only_layer and not re.search(
+        r"\b(UNION|INTERSECT|MINUS|HAVING|FETCH|OFFSET|CONNECT\s+BY|START\s+WITH)\b", restm) \
+        and not re.search(r"\bROWNUM\b|\bLEVEL\b|\bPRIOR\b", s.upper())
+    res["exact"] = bool(simple and (not (e and e.group(1) == "WHERE") or res["where"]))
     return res
 
 
@@ -296,6 +302,8 @@ class Query(object):
         self.data = {}                # fast: key / join tuple -> (values of the kept columns)
         self.fields = []              # QueryField objects (fast)
         self.where = ""               # sent with every read (fast)
+        self.exact = False            # fast: COUNT(*) with `where` is the layer's count
+        self.count_cond = ""          # fast: otherwise this condition (the SQL as a sub-query) counts it
         self.geom = None              # result: output name of the geometry
         self.feats = []               # result: [fid, attrs, geometry, box]
         self.kinds = []               # result: kind of every output column
@@ -378,6 +386,11 @@ def _fast(conn, q, outs, plain, geoms, keyi, joins, key, an):
         # get the joined values - exactly the features that passed it
         q.where = "(%s) AND %s" % (an["where"], nn) if an["where"] else nn
     q.qpos = [i for i in cols if plain[i] is None and i not in jpos]
+    q.exact = bool(an.get("exact")) and (keyi < 0 or plain[keyi] == key)
+    tcols = [key] if keyi >= 0 else q.join
+    left = ", ".join("t." + qi(c) for c in tcols)
+    q.count_cond = "%s IN (SELECT %s FROM (%s) q)" % (left if len(tcols) == 1 else "(%s)" % left,
+                                                    ", ".join("q." + qi(outs[i]) for i in jpos), q.sql)
     taken = set(c.upper() for c in [key] + q.plain)
     q.qnames = []
     for i in q.qpos:

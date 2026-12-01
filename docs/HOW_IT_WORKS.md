@@ -527,7 +527,7 @@ How it is read:
   ```
 * **Computed shapes** - the SQL returns a shape it computes (`sde.st_buffer`, `st_intersection`, ...) or no key: it runs once, Esri converts the shapes (`sde.st_asbinary`) and the features are kept in memory. The feature id is the key when the SQL returns it with unique values, otherwise the row number.
 
-`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. Values kept from the SQL cost nothing when drawing, filtering or labelling - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). Python console: `iface.activeLayer().reload()` runs the SQL again.
+`t.SHAPE.len` / `t.SHAPE.area` are the length / area Esri stores with every shape, so no Esri function runs per row. Values kept from the SQL cost nothing when drawing, filtering or labelling - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named *TABLE query* and the SQL is saved in the project (`stquery=`, base64). Python console: `iface.activeLayer().reload()` runs the SQL again. The feature count is done by Oracle: `COUNT(*)` with the SQL's WHERE for a one-table SQL without HAVING (e.g. totals per name), otherwise with the SQL as a sub-query - no rows are sent, so it stays quick on millions of features.
 
 The options below are fixed for each layer when it is added:
 

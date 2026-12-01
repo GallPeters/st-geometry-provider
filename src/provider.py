@@ -1914,28 +1914,35 @@ class StGeometryProvider(QgsVectorDataProvider):
     def featureCount(self):  # noqa: N802
         if not self._valid:
             return -1
-        if self._count is None and self._q is not None:
-            if self._q.mode == "result":
-                return len(self._rfeats)
-            n = 0                                              # query layer: the SQL's records in the table
-            for _f in self.getFeatures(QgsFeatureRequest().setFlags(C.FLAG_NO_GEOMETRY).setSubsetOfAttributes([])):
-                n += 1
-            self._count = n
+        q = self._q
+        if q is not None and q.mode == "result":
+            return len(self._rfeats)
         if self._count is None:
             conn = None
             try:
                 conn = self._backend.acquire()
+                # query layer: counted by Oracle - COUNT(*) with its WHERE when that is exact, else with the
+                # SQL as a sub-query (no rows sent either way)
+                w = self._read_where()
+                if q is not None and not q.exact:
+                    w = ("(%s) AND %s" % (w, q.count_cond)) if w else q.count_cond
                 if self._changed_sql:
-                    w = self._read_where()
                     sub = (" AND (%s)" % w) if w else ""
                     unedited, edited = self._changed_sql
                     r = conn.fetchone("SELECT (SELECT COUNT(*) FROM %s t WHERE %s%s) + "
                                       "(SELECT COUNT(*) FROM %s t WHERE %s%s) FROM dual"
                                       % (self._base_rel, unedited, sub, self._relation, edited, sub))
                 else:
-                    r = conn.fetchone("SELECT COUNT(*) FROM %s t%s" % (self._relation, self._where()))
+                    r = conn.fetchone("SELECT COUNT(*) FROM %s t%s" % (self._relation, (" WHERE (%s)" % w) if w else ""))
                 self._count = int(r[0])
             except Exception as e:
+                if q is not None:                              # query layer: count what it reads
+                    C.log("%s: feature count by Oracle failed (%s) - counted while reading" % (self._label, e), "info")
+                    n = 0
+                    for _f in self.getFeatures(QgsFeatureRequest().setFlags(C.FLAG_NO_GEOMETRY).setSubsetOfAttributes([])):
+                        n += 1
+                    self._count = n
+                    return n
                 C.log("%s: feature count failed: %s" % (self._label, e), "warning")
                 return -1
             finally:

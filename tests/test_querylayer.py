@@ -58,8 +58,23 @@ RUNS = []
 _q = FakeConn.query
 
 
+COUNTS = []
+
+
 def query(self, sql, params=None, arraysize=1000):
     inner = next((k for k in KNOWN if "(%s)" % k in sql), None)
+    if " ".join(sql.split()).upper().startswith(("SELECT COUNT(*)", "SELECT (SELECT COUNT(*)")) and "WHERE" in sql:
+        COUNTS.append(sql)                                   # counted by Oracle
+        rows = ROWS
+        m = re.search(r"t\.HEIGHT > (\d+)", sql)
+        if m:
+            rows = [r for r in rows if r["height"] > int(m.group(1))]
+        if inner is not None:                                # the SQL as a sub-query
+            outs, geoms, mk = KNOWN[inner]
+            col = re.search(r't\."(\w+)" IN \(SELECT', sql).group(1)
+            keys = set(d[col] for d in mk())
+            rows = [r for r in rows if {"OBJECTID": r["oid"], "NAME": r["name"]}[col] in keys]
+        return FakeRows(["C"], [(len(rows),)])
     if inner is None:
         if "BAD SQL" in sql.upper():
             raise RuntimeError("ORA-00923: FROM keyword not found where expected")
@@ -110,7 +125,9 @@ check("only the SQL's records (WHERE t.HEIGHT > 10), each with its values and sh
       sorted(f.id() for f in feats) == sorted(want) and all(
           f["TOTAL_H"] == want[f.id()]["height"] and f["TAG"] == want[f.id()]["name"] + "!" and f.hasGeometry()
           for f in feats), "%d of %d" % (len(feats), len(ROWS)))
-check("feature count = the SQL's records", lyr.featureCount() == len(want), str(lyr.featureCount()))
+check("feature count = the SQL's records, one COUNT(*) with its WHERE (no sub-query)",
+      lyr.featureCount() == len(want) and COUNTS and "t.HEIGHT > 10" in COUNTS[-1] and "IN (SELECT q." not in COUNTS[-1],
+      "%d %s" % (lyr.featureCount(), COUNTS[-1][-80:] if COUNTS else ""))
 reads = [s for s in SQL_LOG if "ST_ASBINARY" in s.upper() or ".points" in s]
 check("the simple WHERE is sent with every read (rows left out are not fetched)",
       reads and "t.HEIGHT > 10" in reads[-1], reads[-1][-160:] if reads else "")
@@ -142,6 +159,10 @@ check("GROUP BY name: OBJECTID, NAME, TOTAL_H; only names the SQL returned",
       gl.isValid() and gl.fields().names() == ["OBJECTID", "NAME", "TOTAL_H"]
       and sorted(f.id() for f in gf) == sorted(gw) and all(f["TOTAL_H"] == gw[f.id()]["height"] for f in gf),
       "%s %d" % (gl.fields().names(), len(gf)))
+check("GROUP BY name: count = one COUNT(*) with its WHERE", gl.featureCount() == len(gw) and "t.HEIGHT > 20" in COUNTS[-1]
+      and "IN (SELECT q." not in COUNTS[-1], str(gl.featureCount()))
+hv = QF.analyze("SELECT t.NAME, SUM(t.LEN) S FROM GIS.BLDG t GROUP BY t.NAME HAVING SUM(t.LEN) > 5", "GIS", "BLDG", ["NAME", "LEN"])
+check("HAVING: count not by WHERE alone (exact = False)", hv["exact"] is False)
 
 check("GROUP BY name: its WHERE also filters the features (roads that failed it never get a total)",
       "t.HEIGHT > 20" in gl.dataProvider()._read_where() and 'NAME" IS NOT NULL' in gl.dataProvider()._read_where(),
@@ -156,6 +177,10 @@ check("spatial join (st_intersects with SITES): those buildings, with the site's
       and all(f["SITE"] == "site %d" % (f.id() % 3) and f.hasGeometry() for f in sf), "%d" % len(sf))
 reads = [s for s in SQL_LOG if "ST_ASBINARY" in s.upper() or ".points" in s]
 check("few features: only their keys are read", '"OBJECTID" IN (' in reads[-1])
+nc, nr = len(COUNTS), len(RUNS)
+check("count of a join (spatial): Oracle counts with the SQL as a sub-query, no rows read",
+      sl.featureCount() == len(sf) and len(COUNTS) == nc + 1 and "IN (SELECT q.\"OBJECTID\" FROM (" in COUNTS[-1]
+      and len(RUNS) == nr, "%d %s" % (sl.featureCount(), COUNTS[-1][-90:] if COUNTS else ""))
 
 # ---- 4. computed shape (st_buffer): result mode
 rl = layer(RESULT_SQL)
