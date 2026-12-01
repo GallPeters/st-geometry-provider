@@ -494,6 +494,32 @@ class _OraRows(object):
                 pass
 
 
+VERSION_INFO = {}    # backend key -> "set <version>" / "failed: ..." / "none" (for Run tests)
+
+
+def apply_default_version(be, c):
+    """Esri's versioned views (<TABLE>_EVW) show the version set in the session, fixed when it is set (or when
+    the session starts). Pooled sessions live long, so before every read the session is set to the CURRENT state
+    of the DEFAULT version - the plugin always shows what ArcGIS shows on DEFAULT. Done once per acquire; if the
+    geodatabase has no versions or the call is not allowed, never tried again for this connection."""
+    name = getattr(be, "version_name", None)
+    if name == "":
+        return
+    try:
+        if name is None:
+            r = c.fetchone("SELECT owner, name FROM sde.versions WHERE name = 'DEFAULT'")
+            name = ("%s.%s" % (r[0], r[1])) if r else ""
+            be.version_name = name
+            if not name:
+                VERSION_INFO[id(be)] = "none"
+                return
+        c.execute("BEGIN sde.version_util.set_current_version(:v); END;", {"v": name})
+        VERSION_INFO[id(be)] = "set " + name
+    except Exception as e:
+        be.version_name = ""
+        VERSION_INFO[id(be)] = "failed: %s" % str(e).splitlines()[0][:150]
+
+
 class _ConnBase(object):
     def fetchall(self, sql, params=None, maxrows=None):
         rows = self.query(sql, params)
@@ -532,6 +558,13 @@ class _OraConn(_ConnBase):
 
     def query(self, sql, params=None, arraysize=ARRAYSIZE):
         return _OraRows(self.conn, sql, used_binds(sql, params), arraysize)
+
+    def execute(self, sql, params=None):
+        cur = self.conn.cursor()
+        try:
+            cur.execute(sql, used_binds(sql, params) or {})
+        finally:
+            cur.close()
 
     def close(self):
         c, self.conn = self.conn, None
@@ -697,6 +730,7 @@ class ParallelRows(object):
 
 class OracledbBackend(object):
     threaded = True
+    version_name = None
 
     def __init__(self, ci):
         self.ci = ci
@@ -744,14 +778,17 @@ class OracledbBackend(object):
 
     def acquire(self):
         try:
-            return _OraConn(self.pool.acquire(), self.pool)
+            c = _OraConn(self.pool.acquire(), self.pool)
         except Exception as e:
             # pool exhausted (NOWAIT) -> standalone connection, never block
             msg = str(e)
             if "DPY-4005" in msg or "ORA-24418" in msg or "exhausted" in msg.lower():
-                c = oracledb.connect(user=self.ci.user, password=self.ci.password, dsn=self.ci.dsn, **self.extra)
-                return _OraConn(c, None)
-            raise
+                c = _OraConn(oracledb.connect(user=self.ci.user, password=self.ci.password, dsn=self.ci.dsn,
+                                              **self.extra), None)
+            else:
+                raise
+        apply_default_version(self, c)
+        return c
 
 
 # ----------------------------------------------------------------- Qt OCI
@@ -825,6 +862,18 @@ class _QConn(_ConnBase):
     def query(self, sql, params=None, arraysize=ARRAYSIZE):
         return _QRows(self.db, sql, used_binds(sql, params))
 
+    def execute(self, sql, params=None):
+        from qgis.PyQt.QtSql import QSqlQuery
+        q = QSqlQuery(self.db)
+        if not q.prepare(sql):
+            raise RuntimeError(q.lastError().text())
+        for k, v in (used_binds(sql, params) or {}).items():
+            q.bindValue(":" + k, v)
+        ex = getattr(q, "exec_", None) or getattr(q, "exec")
+        if not ex():
+            raise RuntimeError(q.lastError().text())
+        q.finish()
+
     def close(self):
         db, self.db = getattr(self, "db", None), None
         if db is None:
@@ -850,6 +899,7 @@ class _QConn(_ConnBase):
 class QSqlBackend(object):
     kind = "qt-oci"
     threaded = False   # Qt SQL connections are bound to their thread
+    version_name = None
 
     def __init__(self, ci):
         self.ci = ci
@@ -857,7 +907,9 @@ class QSqlBackend(object):
         c.close()
 
     def acquire(self):
-        return _QConn(self.ci)
+        c = _QConn(self.ci)
+        apply_default_version(self, c)
+        return c
 
 
 # ----------------------------------------------------------------- factory

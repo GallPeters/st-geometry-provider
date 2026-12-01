@@ -209,7 +209,7 @@ def run(conn_uri, owner, table, geom, progress=None):
                     add(PROBLEM, "Versioned view placement", "check failed: %s" % explain(e))
         # ---- 9b. features the user selected on the map (e.g. buildings drawn in the sea)
         try:
-            _sea_probe(add, conn, owner, table, geom, label)
+            _sea_probe(add, conn, owner, table, geom, label, be)
         except Exception as e:
             add(INFO, "Sea code", "not available: %s" % explain(e))
         # ---- 10. domains / subtypes
@@ -287,13 +287,20 @@ def _box_match(b, e):
     return all(abs(a - x) <= tol for a, x in zip(e, (b.xMinimum(), b.yMinimum(), b.xMaximum(), b.yMaximum())))
 
 
-def _sea_probe(add, conn, owner, table, geom, label):
+def _box_match_env(e1, e2):
+    return _box_match(QgsRectangle(*[float(v) for v in e1]), e2)
+
+
+def _sea_probe(add, conn, owner, table, geom, label, be=None):
     """Features the user SELECTED on the map (e.g. buildings drawn in the sea), in any loaded layer of this
     table. Each one is drawn again exactly as the map draws it (map view, overview, parallel sessions) and by
     its id alone, and compared with what Esri stores. One short 'Sea code' line, no private data:
       W=H hybrid / D direct / T table (no versioned view)   S layer SRID   L local decoder   P parallel sessions
-      per feature  #<n>:aAdDvVtT sXY eE F=f R=r kK
+      V=1 sessions set to the current DEFAULT version / 0 that failed / - no versions
+      per feature  #<n>:aAdDvVtT gG sXY eE F=f R=r kK xX
         a/d  rows of this feature in the A / D delta tables      v/t  rows with this id in <TABLE>_EVW / the table
+        g    A rows of this feature that belong to the DEFAULT version (its state lineage)
+        x    how far the _EVW shape is east (+) / west (-) of the table's shape, in km (when they differ)
         sXY  X: SRID of the _EVW row = layer SRID (1/0, - none), Y: same for the table row
         eE   Esri's own conversion (st_asbinary) of the _EVW row sits on its envelope (1/0)
         F    shape read by its id alone        R  shape(s) drawn on the map now (+count when drawn more than once)
@@ -334,7 +341,9 @@ def _sea_probe(add, conn, owner, table, geom, label):
         Lf = int(src.dec is not None)
     except Exception:
         Lf = -1
-    head = "W=%s S=%s L=%d P=%d n=%d" % (W, S, Lf, B.parallel_degree(), ul.selectedFeatureCount())
+    vi = B.VERSION_INFO.get(id(be), "") if be is not None else ""
+    V = "1" if vi.startswith("set") else "0" if vi.startswith("failed") else "-"
+    head = "W=%s S=%s L=%d P=%d V=%s n=%d" % (W, S, Lf, B.parallel_degree(), V, ul.selectedFeatureCount())
 
     # ---- drawn: render the layer exactly like the map canvas does, recording the selected features
     rec = {i: [] for i in want}
@@ -410,10 +419,14 @@ def _sea_probe(add, conn, owner, table, geom, label):
         ev = vr[0][:4] if vr else None
         tb = tr[0][:4] if tr else None
         rv = (vr[0][5] if vr and rid else tr[0][5] if tr and rid else fid)
-        a = d = "-"
+        a = d = gl = "-"
         if reg is not None and rid:
             a = cnt('SELECT COUNT(*) FROM "%s"."A%d" WHERE "%s" = :k' % (owner, reg, rid), rv)
             d = cnt('SELECT COUNT(*) FROM "%s"."D%d" WHERE SDE_DELETES_ROW_ID = :k' % (owner, reg), rv)
+            gl = cnt('SELECT COUNT(*) FROM "%s"."A%d" a WHERE a."%s" = :k AND a.sde_state_id IN ('
+                     'SELECT l.lineage_id FROM sde.state_lineages l, sde.states s, sde.versions v '
+                     "WHERE v.name = 'DEFAULT' AND s.state_id = v.state_id AND l.lineage_name = s.lineage_name "
+                     'AND l.lineage_id <= v.state_id)' % (owner, reg, rid), rv)
         sx = "-" if not vr or vr[0][4] is None or S is None else str(int(int(vr[0][4]) == S))
         sy = "-" if not tr or tr[0][4] is None or S is None else str(int(int(tr[0][4]) == S))
         e = "-"
@@ -445,9 +458,13 @@ def _sea_probe(add, conn, owner, table, geom, label):
             dist = max(math.hypot(b.center().x() - cx, b.center().y() - cy) for b in far)
             if dist > 0 and not all(_box_match(b, ref) for b in far):
                 k = " k%d" % int(round(math.log10(dist)))
+        x = ""
+        if ev is not None and tb is not None and ev[0] is not None and tb[0] is not None and not _box_match_env(ev, tb):
+            km = int(round((float(ev[0]) - float(tb[0])) / 1000.0))
+            x = (" x%+d" % km) if km else ""
         if "0" in F or "0" in R or k:
             bad += 1
-        out.append("#%d:a%sd%sv%dt%d s%s%s e%s F=%s R=%s%s" % (n, a, d, len(vr), len(tr), sx, sy, e, F, R, k))
+        out.append("#%d:a%sd%sv%dt%d g%s s%s%s e%s F=%s R=%s%s%s" % (n, a, d, len(vr), len(tr), gl, sx, sy, e, F, R, k, x))
     add(PROBLEM if bad else OK, "Selected features",
         "%d of %d selected feature(s) drawn away from Esri's place - type the Sea code line" % (bad, len(want)) if bad
         else "%d selected feature(s) drawn where Esri says - type the Sea code line anyway" % len(want))
