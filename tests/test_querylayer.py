@@ -164,19 +164,20 @@ check("GROUP BY name: count = one COUNT(*) with its WHERE", gl.featureCount() ==
 fld = gl.fields().field("TOTAL_H")
 check("SQL column has a type (numeric, type name NUMBER)", fld.isNumeric() and fld.typeName() == "NUMBER", fld.typeName())
 dp = gl.dataProvider()
-ok = gl.setSubsetString('"TOTAL_H" > 50')
+ok = gl.setSubsetString('"TOTAL_H" > 25')
 f50 = sorted(f.id() for f in gl.getFeatures())
-check("layer Filter on a SQL column (TOTAL_H > 50): accepted, only those features, right count",
-      ok and f50 == sorted(k for k, r in gw.items() if r["height"] > 50) and gl.featureCount() == len(f50)
+check("layer Filter on a SQL column (TOTAL_H > 25): accepted, only those features, right count",
+      ok and f50 == sorted(k for k, r in gw.items() if r["height"] > 25) and gl.featureCount() == len(f50)
       and "TOTAL_H" not in dp._read_where(), "%s %d %s" % (ok, len(f50), dp._read_where()))
-ok = gl.setSubsetString('"TOTAL_H" > 50 OR "OBJECTID" < 40')
+ok = gl.setSubsetString('"TOTAL_H" > 28 OR "OBJECTID" < 40')
 fm = sorted(f.id() for f in gl.getFeatures())
 check("layer Filter mixing a SQL column and a table column (OR): tested per feature",
-      ok and fm == sorted(k for k, r in gw.items() if r["height"] > 50 or k < 40) and gl.featureCount() == len(fm),
+      ok and fm == sorted(k for k, r in gw.items() if r["height"] > 28 or k < 40) and gl.featureCount() == len(fm),
       "%s %d" % (ok, len(fm)))
+check("those filters really select some features, not all", 0 < len(f50) < len(gw) and 0 < len(fm) < len(gw), "%d %d" % (len(f50), len(fm)))
 ok = gl.setSubsetString('"TOTAL_H" >>> 5')
 check("layer Filter with a wrong expression on a SQL column -> refused, previous filter kept",
-      not ok and gl.subsetString() == '"TOTAL_H" > 50 OR "OBJECTID" < 40')
+      not ok and gl.subsetString() == '"TOTAL_H" > 28 OR "OBJECTID" < 40')
 gl.setSubsetString("")
 check("layer Filter cleared -> all the SQL's features again", gl.featureCount() == len(gw)
       and len(list(gl.getFeatures())) == len(gw))
@@ -191,9 +192,43 @@ rq.setSimplifyMethod(sm)
 vals = {f["TOTAL_H"] for f in gl.getFeatures(rq)}
 check("data-defined style on a SQL column: its values reach the renderer (also when small features are merged)",
       vals == {r["height"] for r in gw.values()}, "%d of %d" % (len(vals), len(gw)))
-ex = sorted(f.id() for f in gl.getFeatures(QgsFeatureRequest(QgsExpression('"TOTAL_H" * 2 > 100'))))
+ex = sorted(f.id() for f in gl.getFeatures(QgsFeatureRequest(QgsExpression('"TOTAL_H" * 2 > 54'))))
 check("expression on a SQL column (select by expression / attribute table filter)",
-      ex == sorted(k for k, r in gw.items() if r["height"] * 2 > 100), str(len(ex)))
+      ex == sorted(k for k, r in gw.items() if r["height"] * 2 > 54), str(len(ex)))
+from qgis.core import QgsExpressionContext, QgsExpressionContextScope, QgsRuleBasedRenderer, QgsSymbol, QgsRenderContext
+gl.setSubsetString('"NAME" IS NOT NULL')
+rule = 'CASE WHEN @map_scale > 50000 THEN "TOTAL_H" > 28 ELSE "TOTAL_H" > 24 END'
+got = {}
+for scale in (100000, 1000):
+    sc = QgsExpressionContextScope()
+    sc.setVariable("map_scale", scale)
+    ctx = QgsExpressionContext()
+    ctx.appendScope(sc)
+    rq = QgsFeatureRequest(QgsExpression(rule))
+    rq.setExpressionContext(ctx)
+    got[scale] = sorted(f.id() for f in gl.getFeatures(rq))
+check("rule with CASE WHEN @map_scale on a SQL column + Filter NAME IS NOT NULL: right features per scale",
+      got[100000] == sorted(k for k, r in gw.items() if r["height"] > 28 and r["name"] is not None)
+      and got[1000] == sorted(k for k, r in gw.items() if r["height"] > 24 and r["name"] is not None)
+      and got[100000] != got[1000], "%d %d" % (len(got[100000]), len(got[1000])))
+root = QgsRuleBasedRenderer.Rule(None)
+root.appendChild(QgsRuleBasedRenderer.Rule(QgsSymbol.defaultSymbol(gl.geometryType()), 0, 0, rule))
+gl.setRenderer(QgsRuleBasedRenderer(root))
+drawn = {}
+for scale in (100000, 1000):
+    ms = QgsMapSettings(); ms.setLayers([gl]); ms.setDestinationCrs(gl.crs()); ms.setExtent(gl.extent())
+    ms.setOutputSize(QSize(400, 300))
+    rc = QgsRenderContext.fromMapSettings(ms)
+    rc.setRendererScale(scale)
+    rc.expressionContext().lastScope().setVariable("map_scale", scale) if rc.expressionContext().scopeCount() else None
+    r = gl.renderer().clone()
+    r.startRender(rc, gl.fields())
+    drawn[scale] = r.filter(gl.fields())
+    r.stopRender(rc)
+check("rule-based renderer: its filter (sent to the provider) is the CASE rule", rule in drawn[1000], drawn[1000])
+job = QgsMapRendererSequentialJob(ms); job.start(); job.waitForFinished()
+check("rule-based renderer with the CASE rule draws without errors", not job.errors(), str(list(job.errors())))
+gl.setSubsetString("")
 sp = QF.split_filter("(t.HEIGHT BETWEEN 1 AND 9) AND \"TOTAL_H\" > 5 AND (TOTAL_H < 9 OR NAME = 'x AND TOTAL_H')",
                      ["TOTAL_H"], ["OBJECTID", "NAME", "HEIGHT"])
 check("filter split: table part -> Oracle, SQL-column part -> memory, both -> per feature",
