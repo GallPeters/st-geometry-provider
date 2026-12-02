@@ -101,11 +101,44 @@ owners = [(dlg.cs_owners.item(i, 0).text(), dlg.cs_owners.item(i, 1).text()) for
 check("tab: From = connections in the project with counts; owners listed (same name by default)",
       any("DEV" in t and "(2 layers)" in t for t in froms) and owners == [("GIS", "GIS")] and dlg.cs_to.count() == 3,
       "%s %s" % (froms, owners))
+_on, _off = DL.C.qenum(DL.Qt, "CheckState", "Checked"), DL.C.qenum(DL.Qt, "CheckState", "Unchecked")
+items = dlg._cs_items()
+check("tab: the From connection's layers listed, each with a tick, all ticked",
+      sorted(it.text(1) for it in items) == ["buildings", "names"] and all(it.checkState(0) == _on for it in items)
+      and dlg.cs_result.headerItem().text(0) == "" and dlg.cs_result.headerItem().text(1) == "Layer"
+      and dlg.btn_cs_all.text() == "Clear all")
+nm = next(it for it in items if it.text(1) == "names")
+nm.setCheckState(0, _off)
+dlg.cs_owners.item(0, 1).setText("GIS2")
+dlg.cs_check()
+dlg.cs_apply()
+check("tab: an unticked layer is not checked and not moved; the ticked one is",
+      QgsDataSourceUri(l1.source()).param("stcfg") == "PROD" and QgsDataSourceUri(lq.source()).param("stcfg") == "DEV",
+      dlg.status.text())
+dlg.cs_undo()
+dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
+dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
+dlg._cs_toggle_all()
+check("tab: 'Clear all' unticks every layer, then reads 'Select all'",
+      all(it.checkState(0) == _off for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Select all")
+dlg.cs_check()
+check("tab: nothing ticked -> 'Tick at least one layer', nothing checked", "Tick at least one" in dlg.status.text()
+      and not dlg.btn_cs_apply.isEnabled())
+dlg._cs_toggle_all()
+check("tab: 'Select all' ticks every layer, then reads 'Clear all'",
+      all(it.checkState(0) == _on for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Clear all")
 dlg.cs_owners.item(0, 1).setText("GIS2")
 check("tab: Change only after Check", not dlg.btn_cs_apply.isEnabled())
 dlg.cs_check()
-check("tab: Check -> results per layer, Change enabled", dlg.btn_cs_apply.isEnabled()
-      and dlg.cs_result.topLevelItemCount() == 2 and all(dlg.cs_result.topLevelItem(i).text(2).startswith("OK")
+_was = dlg.btn_cs_apply.isEnabled()
+dlg._cs_items()[0].setCheckState(0, _off)
+_after = dlg.btn_cs_apply.isEnabled()
+dlg._cs_items()[0].setCheckState(0, _on)
+check("tab: unticking a layer after Check disables Change until the next Check", _was and not _after)
+dlg.cs_check()
+check("tab: Check -> results per layer (ticks kept), Change enabled", dlg.btn_cs_apply.isEnabled()
+      and all(it.checkState(0) == _on for it in dlg._cs_items())
+      and dlg.cs_result.topLevelItemCount() == 2 and all(dlg.cs_result.topLevelItem(i).text(3).startswith("OK")
                                                          for i in range(2)))
 dlg.cs_apply()
 check("tab: Change -> layers on PROD, Undo enabled, From list updated",

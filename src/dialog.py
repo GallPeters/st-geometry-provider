@@ -218,7 +218,9 @@ class AddLayerDialog(QDialog):
         "btn_cs_check": "Check on the new connection that every layer will work. Nothing is changed.",
         "btn_cs_apply": "Move the layers that passed the check. Name, style, labels, filter and query are kept.",
         "btn_cs_undo": "Put the layers back on their previous connection.",
-        "cs_result": "Each layer and the result of the check / change.",
+        "cs_result": "The layers of the From connection - all ticked; untick the ones to leave where they are. "
+                     "Shows the result of Check / Change for each layer.",
+        "btn_cs_all": "Tick all layers, or untick all when they are all ticked.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
         "sch_items": "Feature classes, tables and domains. Click one to see its details.",
@@ -329,10 +331,13 @@ class AddLayerDialog(QDialog):
         self.cs_owners.setMaximumHeight(110)
         lay.addWidget(self.cs_owners)
         self.cs_result = QTreeWidget()
-        self.cs_result.setHeaderLabels(["Layer", "Table", "Result"])
+        self.cs_result.setHeaderLabels(["", "Layer", "Table", "Result"])
         self.cs_result.setRootIsDecorated(False)
         lay.addWidget(self.cs_result, 1)
         btns = QHBoxLayout()
+        self.btn_cs_all = QPushButton("Select all")
+        self.btn_cs_all.clicked.connect(self._cs_toggle_all)
+        btns.addWidget(self.btn_cs_all)
         self.btn_cs_check = QPushButton("Check")
         self.btn_cs_apply = QPushButton("Change")
         self.btn_cs_undo = QPushButton("Undo")
@@ -347,6 +352,7 @@ class AddLayerDialog(QDialog):
         self.cs_from.currentIndexChanged.connect(self._cs_from_changed)
         self.cs_to.currentIndexChanged.connect(self._cs_invalidate)
         self.cs_owners.itemChanged.connect(self._cs_invalidate)
+        self.cs_result.itemChanged.connect(self._cs_tick_changed)        # a layer ticked / unticked
         self.btn_cs_check.clicked.connect(self.cs_check)
         self.btn_cs_apply.clicked.connect(self.cs_apply)
         self.btn_cs_undo.clicked.connect(self.cs_undo)
@@ -403,10 +409,51 @@ class AddLayerDialog(QDialog):
             self.cs_owners.setItem(r, 1, QTableWidgetItem(o))
         self.cs_owners.blockSignals(False)
         self._cs_invalidate()
+        self.cs_result.blockSignals(True)
         self.cs_result.clear()
-        for l in self._cs_layers():
+        checkable = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable")
+        for l in self._cs_layers():                        # every layer of the connection, ticked
             u = QgsDataSourceUri(l.source())
-            QTreeWidgetItem(self.cs_result, [l.name(), "%s.%s" % (u.schema(), u.table()), ""])
+            it = QTreeWidgetItem(self.cs_result, ["", l.name(), "%s.%s" % (u.schema(), u.table()), ""])
+            it.setFlags(it.flags() | checkable)
+            it.setCheckState(0, C.qenum(Qt, "CheckState", "Checked"))
+            it.setData(0, self._CS_ROLE, l.id())
+        self.cs_result.blockSignals(False)
+        for i in range(4):
+            self.cs_result.resizeColumnToContents(i)
+        self._cs_all_text()
+
+    def _cs_tick_changed(self, *_):
+        self._cs_invalidate()
+        self._cs_all_text()
+
+    def _cs_all_text(self):
+        """'Clear all' when every layer is ticked, else 'Select all'."""
+        on = C.qenum(Qt, "CheckState", "Checked")
+        items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
+        self.btn_cs_all.setText("Clear all" if items and all(it.checkState(0) == on for it in items) else "Select all")
+        self.btn_cs_all.setEnabled(bool(items))
+
+    def _cs_toggle_all(self):
+        on, off = C.qenum(Qt, "CheckState", "Checked"), C.qenum(Qt, "CheckState", "Unchecked")
+        state = off if self.btn_cs_all.text() == "Clear all" else on
+        self.cs_result.blockSignals(True)
+        for it in self._cs_items():
+            if it.data(0, self._CS_ROLE):
+                it.setCheckState(0, state)
+        self.cs_result.blockSignals(False)
+        self._cs_tick_changed()
+
+    _CS_ROLE = Qt.ItemDataRole.UserRole + 11 if hasattr(Qt, "ItemDataRole") else Qt.UserRole + 11
+
+    def _cs_items(self):
+        return [self.cs_result.topLevelItem(i) for i in range(self.cs_result.topLevelItemCount())]
+
+    def _cs_ticked(self):
+        """The ticked layers of the From connection."""
+        on = C.qenum(Qt, "CheckState", "Checked")
+        ids = {it.data(0, self._CS_ROLE) for it in self._cs_items() if it.checkState(0) == on}
+        return [l for l in self._cs_layers() if l.id() in ids]
 
     def _cs_invalidate(self, *_):
         self._cs_checked = None
@@ -421,20 +468,32 @@ class AddLayerDialog(QDialog):
         return m
 
     def _cs_show(self, results):
-        self.cs_result.clear()
+        """Result of each checked / moved layer on its row (ticks kept; unticked rows cleared)."""
+        self.cs_result.blockSignals(True)
+        rows = {it.data(0, self._CS_ROLE): it for it in self._cs_items()}
+        for it in rows.values():
+            it.setText(3, "")
         for l, src, status, reason in results:
             u = QgsDataSourceUri(src)
-            QTreeWidgetItem(self.cs_result, [l.name(), "%s.%s" % (u.schema(), u.table()),
-                                             status + (": " + reason if reason else "")])
-        for i in range(3):
+            it = rows.get(l.id())
+            if it is None:
+                it = QTreeWidgetItem(self.cs_result, ["", l.name(), "", ""])
+                it.setData(0, self._CS_ROLE, l.id())
+            it.setText(2, "%s.%s" % (u.schema(), u.table()))
+            it.setText(3, status + (": " + reason if reason else ""))
+        self.cs_result.blockSignals(False)
+        for i in range(4):
             self.cs_result.resizeColumnToContents(i)
 
     def cs_check(self):
         from . import changesource as CS
-        layers, to = self._cs_layers(), self.cs_to.currentData()
+        layers, to = self._cs_ticked(), self.cs_to.currentData()
         to = tuple(to) if to else None
-        if not layers or to is None:
+        if to is None or not self._cs_layers():
             self.status.setText("Choose From and To.")
+            return None
+        if not layers:
+            self.status.setText("Tick at least one layer.")
             return None
         if to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items()):
             self.status.setText("From and To are the same.")
@@ -479,14 +538,17 @@ class AddLayerDialog(QDialog):
     def cs_refresh_keep(self):
         """After a change: the From list shows the new counts; results stay visible."""
         from . import changesource as CS
-        rows = [[self.cs_result.topLevelItem(i).text(c) for c in range(3)] for i in range(self.cs_result.topLevelItemCount())]
+        rows = [[it.text(c) for c in range(4)] for it in self._cs_items()]
         undo = self._cs_undo
         self.cs_refresh()
         self._cs_undo = undo
         self.btn_cs_undo.setEnabled(bool(undo))
+        self.cs_result.blockSignals(True)
         self.cs_result.clear()
-        for r in rows:
+        for r in rows:                                     # what happened, until another From is chosen
             QTreeWidgetItem(self.cs_result, r)
+        self.cs_result.blockSignals(False)
+        self._cs_all_text()
 
     # ------------------------------------------------------------------ tab 2: general settings
     def _general_tab(self):
