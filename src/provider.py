@@ -254,6 +254,12 @@ class StFeatureSource(QgsAbstractFeatureSource):
             names = [c.name for c in p._cols]
             self.qkey = (not q.join, [names.index(c) for c in q.join], p._q_data())
         self.qmix = p._sub_mix if q is not None and q.mode == "fast" else ""
+        self.qflds = QgsFields()                     # the SQL's columns, in the order of the kept values
+        self.qup = set()
+        if q is not None and q.mode == "fast":
+            for f in sorted(p._qfields, key=lambda f: f.qj):
+                self.qflds.append(QgsField(f.name, C.make_field_type(f.kind)))
+                self.qup.add(f.name.upper())
         self.parallel = parallel_degree() if getattr(self.backend, "threaded", False) else 1
         self.timing = timing_enabled()
         self.label = p._label
@@ -333,6 +339,67 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             self._empty = True
 
     # ----------------------------------------------------------- query
+    @staticmethod
+    def _literals(col, vals):
+        """SQL literals of join values (text as read: numbers and strings only) - None when not possible."""
+        if col.kind == "string":
+            return sorted("'%s'" % v.replace("'", "''") for v in vals)
+        if col.kind in ("int", "int64", "double"):
+            out = []
+            for v in vals:
+                try:
+                    float(v)
+                except ValueError:
+                    return None
+                out.append(v)
+            return sorted(out)
+        return None
+
+    def _q_filter(self, fe, req):
+        """Query layer: the AND-parts of a filter expression that use only the SQL's columns (and variables,
+        e.g. a rule-based renderer's CASE WHEN @map_scale > x THEN "L" > y ...) tested once per kept row of
+        the SQL -> those rows only (None: nothing to test). Features of other rows are then not read at all
+        (few groups: an IN list sent to Oracle) - QGIS still tests the whole expression on what is read."""
+        from .expr_compiler import _split_and
+        s = self._s
+        root = fe.rootNode()
+        if root is None:
+            return None
+        parts = []
+        for n in _split_and(root):
+            cols = {c.upper() for c in n.referencedColumns()}
+            if cols and cols <= s.qup and not n.needsGeometry():
+                parts.append(n.dump())
+        if not parts:
+            return None
+        e = QgsExpression(" AND ".join("(%s)" % x for x in parts))
+        if e.hasParserError():
+            return None
+        rc = req.expressionContext()
+        ctx = QgsExpressionContext(rc) if rc is not None else QgsExpressionContext()
+        ctx.setFields(s.qflds)
+        e.prepare(ctx)
+        ft = QgsFeature(s.qflds)
+        memo, out = {}, {}
+        for k, row in self._qk[2].items():
+            ok = memo.get(row)
+            if ok is None:                                  # same values (a total per name): tested once
+                ft.setAttributes(list(row))
+                ctx.setFeature(ft)
+                ok = memo[row] = bool(e.evaluate(ctx))
+                if e.hasEvalError():
+                    raise ValueError(e.evalErrorString())
+            if ok:
+                out[k] = row
+        return out
+
+    def _q_has(self, r):
+        qk = self._qk
+        if qk[0]:
+            return r[0] is not None and int(r[0]) in qk[2]
+        jv = tuple(QF.jk(r[p]) for p in qk[1])
+        return None not in jv and jv in qk[2]
+
     def _build(self):
         s, req = self._s, self._req
         ftype = req.filterType()
@@ -392,6 +459,14 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         except Exception as e:
             C.log("DistanceWithin filter ignored: %s" % e, "warning")
         fe = req.filterExpression() if ftype == C.FILTER_EXPR else None
+        if self._qk is not None and fe is not None and s.qup:
+            try:
+                data = self._q_filter(fe, req)
+            except Exception as e:
+                data = None
+                C.log("%s: filter on query columns tested per feature: %s" % (s.label, e), "info")
+            if data is not None:
+                self._qk = (self._qk[0], self._qk[1], data)
         self._need_geom = (self._want_geom or self._exact or self._dist_geom is not None
                            or bool(fe is not None and fe.needsGeometry()))
         if self._exact:
@@ -486,13 +561,20 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         where, params = [], {}
         if s.subset:
             where.append("(%s)" % s.subset)
-        if s.qkey is not None and s.qkey[0] and ftype not in (C.FILTER_FID, C.FILTER_FIDS):
-            if not s.qkey[2]:
+        if self._qk is not None and ftype not in (C.FILTER_FID, C.FILTER_FIDS):
+            qd = self._qk[2]
+            if not qd:
                 self._empty = True
-            elif len(s.qkey[2]) <= 5000:                       # query layer with few features: only those keys
-                ks = sorted(s.qkey[2])
+            elif len(qd) <= 5000 and s.qkey[0]:                # query layer with few features: only those keys
+                ks = sorted(qd)
                 where.append("(" + " OR ".join("%s IN (%s)" % (s.key_sql, ",".join(str(k) for k in ks[i:i + 1000]))
                                                for i in range(0, len(ks), 1000)) + ")")
+            elif len(qd) <= 5000 and len(s.qkey[1]) == 1:      # few groups (e.g. names): only their rows
+                col = s.cols[s.qkey[1][0]]
+                lits = self._literals(col, [k[0] for k in qd])
+                if lits:
+                    where.append("(" + " OR ".join("%s IN (%s)" % (col.sql, ",".join(lits[i:i + 1000]))
+                                                   for i in range(0, len(lits), 1000)) + ")")
         # skip the spatial filter only when the view really contains a plausible layer extent
         ext = s.extent
         ext_ok = (not ext.isNull()) and ext.width() > 0 and ext.height() > 0
@@ -794,7 +876,14 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                     if timing:
                         ta = perf_counter()
                     nb = self._next_batch
-                    self._batch = nb() if nb is not None else list(islice(self._rows, BATCH_ROWS))
+                    while True:
+                        batch = nb() if nb is not None else list(islice(self._rows, BATCH_ROWS))
+                        if not batch or self._qk is None or not self._batch_dec:
+                            break
+                        batch = [r for r in batch if self._q_has(r)]   # query layer: before decoding shapes
+                        if batch:
+                            break
+                    self._batch = batch
                     if timing:
                         tb = perf_counter()
                         self._t_db += tb - ta

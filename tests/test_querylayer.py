@@ -200,9 +200,13 @@ check("expression on a SQL column (select by expression / attribute table filter
       ex == sorted(k for k, r in gw.items() if r["height"] * 2 > 54), str(len(ex)))
 from qgis.core import QgsExpressionContext, QgsExpressionContextScope, QgsRuleBasedRenderer, QgsSymbol, QgsRenderContext
 gl.setSubsetString('"NAME" IS NOT NULL')
-rule = 'CASE WHEN @map_scale > 50000 THEN "TOTAL_H" > 28 ELSE "TOTAL_H" > 24 END'
+rule = """case
+when @map_scale > 50000 then total_h > 28
+when @map_scale > 5000 then total_h > 26
+else total_h > 24
+end"""
 got = {}
-for scale in (100000, 1000):
+for scale in (100000, 10000, 1000):
     sc = QgsExpressionContextScope()
     sc.setVariable("map_scale", scale)
     ctx = QgsExpressionContext()
@@ -213,7 +217,12 @@ for scale in (100000, 1000):
 check("rule with CASE WHEN @map_scale on a SQL column + Filter NAME IS NOT NULL: right features per scale",
       got[100000] == sorted(k for k, r in gw.items() if r["height"] > 28 and r["name"] is not None)
       and got[1000] == sorted(k for k, r in gw.items() if r["height"] > 24 and r["name"] is not None)
-      and got[100000] != got[1000], "%d %d" % (len(got[100000]), len(got[1000])))
+      and got[10000] == sorted(k for k, r in gw.items() if r["height"] > 26 and r["name"] is not None)
+      and len(got[100000]) < len(got[10000]) < len(got[1000]), "%d %d %d" % (len(got[100000]), len(got[10000]), len(got[1000])))
+reads = [x for x in SQL_LOG if "ST_ASBINARY" in x.upper() or ".points" in x]
+inl = re.findall(r"'bldg \d+'", reads[-1]) if reads else []
+check("renderer rule on a SQL column: tested once per name; only the passing names are read (NAME IN, sent to Oracle)",
+      't."NAME" IN (' in reads[-1] and len(inl) == len(got[1000]), "%d names in the read, %d features" % (len(inl), len(got[1000])))
 root = QgsRuleBasedRenderer.Rule(None)
 root.appendChild(QgsRuleBasedRenderer.Rule(QgsSymbol.defaultSymbol(gl.geometryType()), 0, 0, rule))
 gl.setRenderer(QgsRuleBasedRenderer(root))
@@ -228,7 +237,7 @@ for scale in (100000, 1000):
     r.startRender(rc, gl.fields())
     drawn[scale] = r.filter(gl.fields())
     r.stopRender(rc)
-check("rule-based renderer: its filter (sent to the provider) is the CASE rule", rule in drawn[1000], drawn[1000])
+check("rule-based renderer: its filter (sent to the provider) is the CASE rule", "@map_scale" in drawn[1000], drawn[1000])
 job = QgsMapRendererSequentialJob(ms); job.start(); job.waitForFinished()
 check("rule-based renderer with the CASE rule draws without errors", not job.errors(), str(list(job.errors())))
 gl.setSubsetString("")
