@@ -1,4 +1,4 @@
-"""'Tune on current map view' + 'Fastest settings' buttons, in real QGIS (off-screen GUI)."""
+"""'Tune on current map view' + 'Restore defaults' buttons, in real QGIS (off-screen GUI)."""
 import os
 import sys
 
@@ -47,15 +47,15 @@ it.setSelected(True)
 
 dlg.show()
 QgsApplication.processEvents()
-check("three tabs: Layers, General settings, Scheme",
-      [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Layers", "General settings", "Scheme"])
+check("four tabs: Layers, General settings, Change source, Scheme",
+      [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Layers", "General settings", "Change source", "Scheme"])
 check("Layers tab: list, add and the load-time options shown (not hidden)",
       all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as))
       and not hasattr(dlg, "arcs")
       and not dlg.parallel.isVisible() and not dlg.btn_test.isVisible())
 from qgis.PyQt.QtWidgets import QPushButton as _PB, QToolButton as _TB, QLabel as _LB
-check("minimal: only List tables, Add, Query layer, Fastest settings, Run tests, Refresh buttons; no tool menu, no Close",
-      sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Fastest settings", "List tables", "Query layer", "Refresh", "Run tests"]
+check("minimal: only List tables, Add, Query layer, Restore defaults, Run tests, Refresh buttons; no tool menu, no Close",
+      sorted(b.text() for b in dlg.findChildren(_PB)) == ["Add", "Change", "Check", "List tables", "Query layer", "Refresh", "Restore defaults", "Run tests", "Undo"]
       and not [b for b in dlg.findChildren(_TB) if b.text()] and not any(hasattr(dlg, n) for n in ("tune", "benchmark", "diagnostics")),
       str(sorted(b.text() for b in dlg.findChildren(_PB))))
 from qgis.PyQt.QtWidgets import (QComboBox as _CB, QCheckBox as _CK, QSpinBox as _SB, QDoubleSpinBox as _DSB,
@@ -79,11 +79,41 @@ check("options without a user choice are gone (driver, decoder, timing, EVW, typ
                                         "chk_ext", "chk_desc", "idx_max", "adv")))
 dlg.tabs.setCurrentIndex(1)
 QgsApplication.processEvents()
-check("General settings tab: parallel, plain scan %, Fastest settings, Run tests - no simplification / arcs options",
+check("General settings tab: parallel, plain scan %, Restore defaults, Run tests - no simplification / arcs options",
       all(w.isVisible() for w in (dlg.parallel, dlg.scan_pct, dlg.btn_fast, dlg.btn_test))
       and dlg.scan_pct.suffix().strip().startswith("%")
       and not any(hasattr(dlg, n) for n in ("chk_ov", "ov_px", "chk_arcs", "curve_type", "curve_val")))
 dlg.tabs.setCurrentIndex(0)
+
+# 'Polygons as' only when a selected table can hold polygons (Esri geometry type, unknown = maybe)
+pt = QTreeWidgetItem(["GIS", "POLES", "SHAPE", "10"])
+pt.setData(0, DL._TYPE_ROLE, "ST_POINT")
+pg = QTreeWidgetItem(["GIS", "PARCELS", "SHAPE", "10"])
+pg.setData(0, DL._TYPE_ROLE, "ST_MULTIPOLYGON")
+dlg.tree.addTopLevelItem(pt)
+dlg.tree.addTopLevelItem(pg)
+dlg.tree.clearSelection()
+pt.setSelected(True)
+QgsApplication.processEvents()
+vis_pt = dlg.geom_as.isVisible() or dlg.lbl_geom_as.isVisible()
+pg.setSelected(True)
+QgsApplication.processEvents()
+vis_both = dlg.geom_as.isVisible() and dlg.lbl_geom_as.isVisible()
+dlg.tree.clearSelection()
+QgsApplication.processEvents()
+vis_none = dlg.geom_as.isVisible()
+dlg.geom_as.setCurrentIndex(1)
+pt_uri = QgsDataSourceUri(dlg._layer_uri(pt))
+dlg.geom_as.setCurrentIndex(0)
+check("'Polygons as' shown only when a selected table can hold polygons (point table: hidden, not applied)",
+      not vis_pt and vis_both and not vis_none and not pt_uri.hasParam("stgeomas"),
+      "point %s, point+polygon %s, none %s" % (vis_pt, vis_both, vis_none))
+dlg.tree.takeTopLevelItem(dlg.tree.indexOfTopLevelItem(pt))
+dlg.tree.takeTopLevelItem(dlg.tree.indexOfTopLevelItem(pg))
+it.setSelected(True)
+check("Scheme tab: compact cells (row height = text height + 4 px, no padding)",
+      dlg.sch_grid.verticalHeader().defaultSectionSize() <= dlg.sch_grid.fontMetrics().height() + 4
+      and "padding: 0px 3px" in dlg.dom_grid.styleSheet())
 
 # general settings apply at once to every ST Geometry layer of the project
 from qgis.core import QgsProject
@@ -153,7 +183,7 @@ dlg.apply_fastest()
 for k in ("overview", "overview_px", "arcs", "curve_tol"):
     QgsSettings().setValue("stgeometry/" + k, "1")
 dlg.apply_fastest()
-check("'Fastest settings' also removes the settings of older versions (incl. overview / arcs)",
+check("'Restore defaults' also removes the settings of older versions (incl. overview / arcs)",
       all(QgsSettings().value("stgeometry/" + k) is None for k in ("backend", "decoder", "timing", "index_max_rows", "curves",
                                                                    "overview", "overview_px", "arcs", "curve_tol")))
 
@@ -176,7 +206,7 @@ except Exception as e:
 check("corrupt saved settings: safe fallbacks, no exception", ok, str(vals))
 dlg2 = DL.AddLayerDialog(Iface())
 dlg2.apply_fastest()
-check("corrupt saved settings: 'Fastest settings' repairs them",
+check("corrupt saved settings: 'Restore defaults' repairs them",
       B.parallel_degree() == B.FAST["parallel"] and B.scan_percent() == 10)
 
 

@@ -10,7 +10,7 @@ from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QPushButton, QLineEdit,
                                  QTreeWidget, QTreeWidgetItem, QCheckBox, QLabel, QMessageBox, QAbstractItemView,
                                  QApplication, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QTabWidget, QWidget,
-                                 QGroupBox, QSplitter, QTableWidget, QTableWidgetItem)
+                                 QGroupBox, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView)
 
 from . import compat as C
 from . import backend as B
@@ -25,6 +25,15 @@ WHERE c.data_type = 'ST_GEOMETRY'
   AND NOT REGEXP_LIKE(c.table_name, '^[AD][0-9]+$')
 ORDER BY c.owner, c.table_name
 """
+# geometry type of each ST column (Esri's registry), read once with the list; may be unreadable
+TYPES_SQL = "SELECT owner, table_name, column_name, geometry_type FROM sde.st_geometry_columns"
+_TYPE_ROLE = Qt.ItemDataRole.UserRole + 7 if hasattr(Qt, "ItemDataRole") else Qt.UserRole + 7
+
+
+def may_hold_polygons(item):
+    """A listed table may hold polygons: its Esri geometry type says polygon, or it is not known."""
+    t = str(item.data(0, _TYPE_ROLE) or "").upper()
+    return not t or "POLYGON" in t or t in ("ST_GEOMETRY", "GEOMETRY")
 
 def repaint_layers():
     """Redraw every ST Geometry layer of the project (a general setting changed)."""
@@ -167,6 +176,7 @@ class AddLayerDialog(QDialog):
         lay.addWidget(self.tabs, 1)
         self.tabs.addTab(self._layers_tab(), "Layers")
         self.tabs.addTab(self._general_tab(), "General settings")
+        self.tabs.addTab(self._source_tab(), "Change source")
         self.tabs.addTab(self._scheme_tab(), "Scheme")
 
         self.status = QLabel("")
@@ -199,9 +209,16 @@ class AddLayerDialog(QDialog):
                     "Applies at once to every ST Geometry layer.",
         "scan_pct": "When the map view holds more than this share of a table's rows, the table is scanned instead "
                     "of using the spatial index (10 % is the measured break-even).",
-        "btn_fast": "Set parallel sessions and plain scan to the fastest values.",
+        "btn_fast": "Set parallel sessions and plain scan back to their defaults (the fastest values).",
         "btn_test": "Check the table selected in the Layers tab on the database and report any problem. "
                     "Select features on the map first to check where they are drawn.",
+        "cs_from": "Connection the project's ST Geometry layers use now (number of layers).",
+        "cs_to": "Connection to move all those layers to.",
+        "cs_owners": "Owner (schema) of the layers -> owner on the new connection. Change a name when it differs.",
+        "btn_cs_check": "Check on the new connection that every layer will work. Nothing is changed.",
+        "btn_cs_apply": "Move the layers that passed the check. Name, style, labels, filter and query are kept.",
+        "btn_cs_undo": "Put the layers back on their previous connection.",
+        "cs_result": "Each layer and the result of the check / change.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
         "sch_items": "Feature classes, tables and domains. Click one to see its details.",
@@ -226,6 +243,7 @@ class AddLayerDialog(QDialog):
         for lbl, name in self._buddies:
             lbl.setToolTip(self.TIPS[name])
         for i, t in enumerate(("Add tables to the map.", "Settings applied at once to every ST Geometry layer.",
+                               "Move every layer of one connection to another (e.g. dev to prod).",
                                "The geodatabase in ArcGIS terms: feature classes, tables, subtypes and domains.")):
             self.tabs.setTabToolTip(i, t)
 
@@ -262,7 +280,8 @@ class AddLayerDialog(QDialog):
         self.geom_as = QComboBox()
         for v, t in (("", "Polygons"), ("boundary", "Lines"), ("point", "Points")):
             self.geom_as.addItem(t, v)
-        grid.addWidget(self._label("Polygons as:", "geom_as"), 1, 0)
+        self.lbl_geom_as = self._label("Polygons as:", "geom_as")
+        grid.addWidget(self.lbl_geom_as, 1, 0)
         grid.addWidget(self.geom_as, 1, 1)
         grid.setColumnStretch(1, 1)
         lay.addWidget(box)
@@ -280,7 +299,194 @@ class AddLayerDialog(QDialog):
         self.btn_query.clicked.connect(self.query_layer)
         self.search.textChanged.connect(self.apply_filter)
         self.tree.itemDoubleClicked.connect(lambda *a: self.add_layers())
+        self.tree.itemSelectionChanged.connect(self._update_options)
+        self._update_options()
         return w
+
+    def _update_options(self):
+        """'Polygons as' only when at least one selected table can hold polygons."""
+        on = any(may_hold_polygons(it) for it in self._selected())
+        self.lbl_geom_as.setVisible(on)
+        self.geom_as.setVisible(on)
+
+    # ------------------------------------------------------------------ tab 3: change source
+    def _source_tab(self):
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        grid = QGridLayout()
+        self.cs_from = QComboBox()
+        self.cs_to = QComboBox()
+        grid.addWidget(self._label("From:", "cs_from"), 0, 0)
+        grid.addWidget(self.cs_from, 0, 1)
+        grid.addWidget(self._label("To:", "cs_to"), 1, 0)
+        grid.addWidget(self.cs_to, 1, 1)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        self.cs_owners = QTableWidget(0, 2)
+        self.cs_owners.setHorizontalHeaderLabels(["Owner", "New owner"])
+        self.cs_owners.verticalHeader().setVisible(False)
+        self.cs_owners.horizontalHeader().setStretchLastSection(True)
+        self.cs_owners.setMaximumHeight(110)
+        lay.addWidget(self.cs_owners)
+        self.cs_result = QTreeWidget()
+        self.cs_result.setHeaderLabels(["Layer", "Table", "Result"])
+        self.cs_result.setRootIsDecorated(False)
+        lay.addWidget(self.cs_result, 1)
+        btns = QHBoxLayout()
+        self.btn_cs_check = QPushButton("Check")
+        self.btn_cs_apply = QPushButton("Change")
+        self.btn_cs_undo = QPushButton("Undo")
+        self.btn_cs_apply.setEnabled(False)
+        self.btn_cs_undo.setEnabled(False)
+        btns.addStretch(1)
+        for b in (self.btn_cs_check, self.btn_cs_apply, self.btn_cs_undo):
+            btns.addWidget(b)
+        lay.addLayout(btns)
+        self._cs_checked = None
+        self._cs_undo = []
+        self.cs_from.currentIndexChanged.connect(self._cs_from_changed)
+        self.cs_to.currentIndexChanged.connect(self._cs_invalidate)
+        self.cs_owners.itemChanged.connect(self._cs_invalidate)
+        self.btn_cs_check.clicked.connect(self.cs_check)
+        self.btn_cs_apply.clicked.connect(self.cs_apply)
+        self.btn_cs_undo.clicked.connect(self.cs_undo)
+        return w
+
+    def cs_refresh(self):
+        """From: the connections the project's ST layers use; To: every connection."""
+        from . import changesource as CS
+        cur_from, cur_to = self.cs_from.currentData(), self.cs_to.currentData()
+        self.cs_from.blockSignals(True)
+        self.cs_to.blockSignals(True)
+        self.cs_from.clear()
+        self.cs_to.clear()
+        for conn, layers in sorted(CS.connections_in_project().items()):
+            self.cs_from.addItem("%s (%d layers)" % (CS.label(conn), len(layers)), conn)
+        for n in B.config_connection_names():
+            self.cs_to.addItem(CS.label(("cfg", n)), ("cfg", n))
+        for n in B.oracle_connection_names():
+            self.cs_to.addItem(n, ("qgis", n))
+        for cb, cur in ((self.cs_from, cur_from), (self.cs_to, cur_to)):
+            i = self.cs_find(cb, cur)
+            if i >= 0:
+                cb.setCurrentIndex(i)
+        self.cs_from.blockSignals(False)
+        self.cs_to.blockSignals(False)
+        self._cs_from_changed()
+
+    @staticmethod
+    def cs_find(cb, conn):
+        """Index of a (kind, name) connection in a list (Qt's findData does not match Python tuples)."""
+        if conn is None:
+            return -1
+        for i in range(cb.count()):
+            d = cb.itemData(i)
+            if d is not None and tuple(d) == tuple(conn):
+                return i
+        return -1
+
+    def _cs_layers(self):
+        from . import changesource as CS
+        d = self.cs_from.currentData()                 # Qt may hand the (kind, name) pair back as a list
+        return CS.connections_in_project().get(tuple(d) if d else None, [])
+
+    def _cs_from_changed(self, *_):
+        from . import changesource as CS
+        self.cs_owners.blockSignals(True)
+        self.cs_owners.setRowCount(0)
+        for o in CS.owners(self._cs_layers()):
+            r = self.cs_owners.rowCount()
+            self.cs_owners.insertRow(r)
+            a = QTableWidgetItem(o)
+            a.setFlags(a.flags() & ~C.qenum(Qt, "ItemFlag", "ItemIsEditable"))
+            self.cs_owners.setItem(r, 0, a)
+            self.cs_owners.setItem(r, 1, QTableWidgetItem(o))
+        self.cs_owners.blockSignals(False)
+        self._cs_invalidate()
+        self.cs_result.clear()
+        for l in self._cs_layers():
+            u = QgsDataSourceUri(l.source())
+            QTreeWidgetItem(self.cs_result, [l.name(), "%s.%s" % (u.schema(), u.table()), ""])
+
+    def _cs_invalidate(self, *_):
+        self._cs_checked = None
+        self.btn_cs_apply.setEnabled(False)
+
+    def _cs_mapping(self):
+        m = {}
+        for r in range(self.cs_owners.rowCount()):
+            a, b = self.cs_owners.item(r, 0), self.cs_owners.item(r, 1)
+            if a is not None and b is not None and b.text().strip():
+                m[a.text()] = b.text().strip()
+        return m
+
+    def _cs_show(self, results):
+        self.cs_result.clear()
+        for l, src, status, reason in results:
+            u = QgsDataSourceUri(src)
+            QTreeWidgetItem(self.cs_result, [l.name(), "%s.%s" % (u.schema(), u.table()),
+                                             status + (": " + reason if reason else "")])
+        for i in range(3):
+            self.cs_result.resizeColumnToContents(i)
+
+    def cs_check(self):
+        from . import changesource as CS
+        layers, to = self._cs_layers(), self.cs_to.currentData()
+        to = tuple(to) if to else None
+        if not layers or to is None:
+            self.status.setText("Choose From and To.")
+            return None
+        if to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items()):
+            self.status.setText("From and To are the same.")
+            return None
+        try:
+            with _Busy():
+                res = CS.check(layers, to, self._cs_mapping())
+        except Exception as e:
+            self.status.setText("Check failed: %s" % str(e).splitlines()[0][:200])
+            return None
+        self._cs_show(res)
+        self._cs_checked = res
+        ok = sum(1 for r in res if r[2] != CS.FAIL)
+        self.btn_cs_apply.setEnabled(ok > 0)
+        self.status.setText("%d of %d layers can be moved." % (ok, len(res)))
+        return res
+
+    def cs_apply(self):
+        from . import changesource as CS
+        if not self._cs_checked:
+            return None
+        with _Busy():
+            undo, res = CS.apply(self._cs_checked)
+        self._cs_undo = undo
+        self._cs_checked = None
+        self._cs_show(res)
+        self.btn_cs_apply.setEnabled(False)
+        self.btn_cs_undo.setEnabled(bool(undo))
+        self.status.setText("%d of %d layers moved. Save the project to keep it." % (len(undo), len(res)))
+        self.cs_refresh_keep()
+        return res
+
+    def cs_undo(self):
+        from . import changesource as CS
+        with _Busy():
+            n = CS.revert(self._cs_undo)
+        self._cs_undo = []
+        self.btn_cs_undo.setEnabled(False)
+        self.status.setText("%d layers back on their previous connection." % n)
+        self.cs_refresh()
+
+    def cs_refresh_keep(self):
+        """After a change: the From list shows the new counts; results stay visible."""
+        from . import changesource as CS
+        rows = [[self.cs_result.topLevelItem(i).text(c) for c in range(3)] for i in range(self.cs_result.topLevelItemCount())]
+        undo = self._cs_undo
+        self.cs_refresh()
+        self._cs_undo = undo
+        self.btn_cs_undo.setEnabled(bool(undo))
+        self.cs_result.clear()
+        for r in rows:
+            QTreeWidgetItem(self.cs_result, r)
 
     # ------------------------------------------------------------------ tab 2: general settings
     def _general_tab(self):
@@ -302,7 +508,7 @@ class AddLayerDialog(QDialog):
         lay.addLayout(grid)
         lay.addStretch(1)
         btns = QHBoxLayout()
-        self.btn_fast = QPushButton("Fastest settings")
+        self.btn_fast = QPushButton("Restore defaults")
         self.btn_test = QPushButton("Run tests")
         btns.addWidget(self.btn_fast)
         btns.addWidget(self.btn_test)
@@ -356,6 +562,15 @@ class AddLayerDialog(QDialog):
         self.dom_grid.setEditTriggers(C.qenum(QAbstractItemView, "EditTrigger", "NoEditTriggers"))
         self.dom_grid.verticalHeader().setVisible(False)
         bl.addWidget(self.dom_grid, 1)
+        for g in (self.sch_grid, self.dom_grid):              # compact cells: more rows and columns on screen
+            g.setWordWrap(False)
+            g.setStyleSheet("QTableWidget::item { padding: 0px 3px; }")
+            h = g.fontMetrics().height() + 4
+            vh = g.verticalHeader()
+            vh.setMinimumSectionSize(h)
+            vh.setDefaultSectionSize(h)
+            vh.setSectionResizeMode(C.qenum(QHeaderView, "ResizeMode", "Fixed"))
+            g.horizontalHeader().setMinimumSectionSize(24)
         right.addWidget(bottom)
         right.setStretchFactor(0, 3)
         right.setStretchFactor(1, 2)
@@ -370,9 +585,13 @@ class AddLayerDialog(QDialog):
         self.sch_grid.cellClicked.connect(self._sch_cell)
         return w
 
+    SCHEME_TAB, SOURCE_TAB = 3, 2
+
     def _tab_changed(self, i):
-        if i == 2:
+        if i == self.SCHEME_TAB:
             self.load_scheme()
+        elif i == self.SOURCE_TAB:
+            self.cs_refresh()
 
     _LAST_CONN = "stgeometry/last_connection"
 
@@ -403,7 +622,7 @@ class AddLayerDialog(QDialog):
     def _conn_changed(self, *_):
         self._remember_connection()
         self.tree.clear()
-        if self.tabs.currentIndex() == 2:
+        if self.tabs.currentIndex() == self.SCHEME_TAB:
             self.load_scheme()
 
     def _sch_conn(self):
@@ -599,7 +818,7 @@ class AddLayerDialog(QDialog):
         self.parallel.setValue(F["parallel"])
         self.scan_pct.setValue(int(F["scan_pct"]))
         self._changed()
-        self.status.setText("Fastest settings applied to every ST Geometry layer.")
+        self.status.setText("Default settings restored for every ST Geometry layer.")
 
     def _conn(self):
         d = self.conn_combo.currentData()
@@ -622,13 +841,22 @@ class AddLayerDialog(QDialog):
                 t0 = time.time()
                 be = B.get_backend(self._conn_uri())
                 conn = be.acquire()
+                types = {}
                 try:
                     rows = self._table_rows(conn)
+                    try:
+                        for o, t, c, gt in conn.fetchall(TYPES_SQL):
+                            types[(str(o).upper(), str(t).upper(), str(c).upper())] = gt
+                    except Exception as e:
+                        C.log("geometry types not readable (Polygons as shown for every table): %s" % e, "info")
                 finally:
                     conn.close()
             self.tree.setSortingEnabled(False)
             for owner, table, col, n in rows:
                 it = QTreeWidgetItem([str(owner), str(table), str(col), "" if n is None else str(n)])
+                gt = types.get((str(owner).upper(), str(table).upper(), str(col).upper()))
+                if gt:
+                    it.setData(0, _TYPE_ROLE, str(gt))
                 self.tree.addTopLevelItem(it)
             self.tree.setSortingEnabled(True)
             for i in range(4):
@@ -671,7 +899,7 @@ class AddLayerDialog(QDialog):
         u.setParam("stevw", "1")
         u.setParam("stcalcext", "1")
         u.setParam("stdomains", "1")
-        ga = self.geom_as.currentData()
+        ga = self.geom_as.currentData() if may_hold_polygons(it) else ""
         if ga:
             u.setParam("stgeomas", ga)
         return u.uri(False)

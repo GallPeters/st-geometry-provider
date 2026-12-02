@@ -146,18 +146,19 @@ CONFIG_NAME = "connections.json"
 
 
 def config_path():
-    """First existing of: env ST_GEOMETRY_CONFIG, <plugin folder>/connections.json,
-    <QGIS profile folder>/st_geometry_connections.json (survives plugin re-installs)."""
+    """First existing of: env ST_GEOMETRY_CONFIG, <QGIS profile folder>/st_geometry_connections.json
+    (survives plugin re-installs, so it wins over the copy in the plugin), <plugin folder>/connections.json
+    (shipped in the zip as a template to fill in)."""
     cands = []
     if os.environ.get(CONFIG_ENV):
         cands.append(os.environ[CONFIG_ENV])
-    here = os.path.dirname(os.path.abspath(__file__))
-    cands.append(os.path.join(os.path.dirname(here), CONFIG_NAME))     # plugin root folder
-    cands.append(os.path.join(here, CONFIG_NAME))
     try:
         cands.append(os.path.join(QgsApplication.qgisSettingsDirPath(), "st_geometry_connections.json"))
     except Exception:
         pass
+    here = os.path.dirname(os.path.abspath(__file__))
+    cands.append(os.path.join(os.path.dirname(here), CONFIG_NAME))     # plugin root folder
+    cands.append(os.path.join(here, CONFIG_NAME))
     for p in cands:
         if os.path.isfile(p):
             return p

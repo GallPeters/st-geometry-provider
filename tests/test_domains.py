@@ -445,7 +445,7 @@ if not _ix:
     sd.conn_combo.addItem("X   [connections.json]", ("cfg", "X"))
     _ix = [sd.conn_combo.count() - 1]
 sd.conn_combo.setCurrentIndex(_ix[0])
-sd.tabs.setCurrentIndex(2)
+sd.tabs.setCurrentIndex(sd.SCHEME_TAB)
 names = sch_names()
 check("Scheme: grouped as Feature Classes / Tables / Domains with ArcGIS item types (others left out)",
       names.get("GIS.BLDG") == ("Feature Classes", "Feature Class")
@@ -527,7 +527,7 @@ check("Scheme: search filters items, folders without matches hidden",
 sd.sch_search.setText("")
 QgsProject.instance().clear()                       # a project is opened / closed
 sd.tabs.setCurrentIndex(0)
-sd.tabs.setCurrentIndex(2)
+sd.tabs.setCurrentIndex(sd.SCHEME_TAB)
 open_item("GIS.BLDG")
 check("Scheme: read again after a project is opened", "3 - Factories" in grid()[0], str(grid()[0]))
 FC_XML = _old_fc2

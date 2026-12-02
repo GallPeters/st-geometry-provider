@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy this file to connections.json (same folder) and fill it in. Every entry appears in the plugin's connection list. Leave username/password empty to be asked once per QGIS session. Use either host+port+service_name, or dsn (TNS alias / full descriptor). schemas (optional) limits the table list to these owners.",
+  "_comment": "Fill in this file (connections.json in the plugin folder). To keep it when the plugin is re-installed, save it as st_geometry_connections.json in your QGIS profile folder instead. Every entry appears in the plugin's connection list. Leave username/password empty to be asked once per QGIS session. Use either host+port+service_name, or dsn (TNS alias / full descriptor). schemas (optional) limits the table list to these owners.",
   "connections": [
     {
       "name": "GIS production",

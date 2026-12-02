@@ -24,9 +24,9 @@
 2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*.
 3. Click **Add ST_Geometry Layer(s)…**, pick a connection, list tables, add. Three tabs: **Layers** (add, with the per-layer options), **General settings** (applied at once to every layer) and **Scheme** (feature classes, fields × subtypes, domains and their values).
 
-**General settings** tab: **Fastest settings** and **Run tests** (checks the table selected in Layers).
+**General settings** tab: **Restore defaults** and **Run tests** (checks the table selected in Layers).
 
-**Connections:** use a QGIS Oracle connection, or copy `connections.example.json` to `connections.json` and fill it in.
+**Connections:** use a QGIS Oracle connection, or fill in `connections.json` in the plugin folder (Settings → User Profiles → Open Active Profile Folder → python/plugins/st_geometry_provider). To keep it when the plugin is re-installed, save it as `st_geometry_connections.json` in the profile folder instead; that copy wins.
 
 ## Docs
 - [How it works](docs/HOW_IT_WORKS.md)

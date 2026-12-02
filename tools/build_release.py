@@ -5,7 +5,7 @@ Usage:  python tools/build_release.py [path/to/connections.json]
 The version is read from metadata.txt. The zip contains the plugin folder st_geometry_provider/
 with the plugin files only (no tests, docs sources, tools or releases). An optional
 connections.json is bundled for distribution inside your own network; it is never part of
-the repository.
+the repository. Without it, the template connections.example.json is shipped as connections.json.
 """
 import configparser
 import os
@@ -15,8 +15,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PACKAGE = "st_geometry_provider"      # plugin folder inside the zip
 ZIP_NAME = "st_geometry_provider"     # release file name
-FILES = ["__init__.py", "metadata.txt", "LICENSE", "icon.png", "icon.svg", "README.md",
-         "connections.example.json"]
+FILES = ["__init__.py", "metadata.txt", "LICENSE", "icon.png", "icon.svg", "README.md"]
+TEMPLATE = "connections.example.json"   # shipped as connections.json (to fill in) unless one is given
 DIRS = ["src"]
 
 
@@ -43,8 +43,7 @@ def main():
                     full = os.path.join(base, f)
                     rel = os.path.relpath(full, ROOT).replace(os.sep, "/")
                     z.write(full, "%s/%s" % (PACKAGE, rel))
-        if extra:
-            z.write(extra, "%s/connections.json" % PACKAGE)
+        z.write(extra or os.path.join(ROOT, TEMPLATE), "%s/connections.json" % PACKAGE)
     print("written", out)
 
 

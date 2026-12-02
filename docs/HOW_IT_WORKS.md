@@ -317,7 +317,7 @@ For this to work the plugin needs the **exact data extent**. `SDE.LAYERS` can ho
 When a layer is added, its detected key, geometry type, CRS and extent are now written into the layer source. Saved projects reopen with **no detection queries**.
 
 ### Standalone connections: `connections.json`
-The plugin no longer needs a QGIS Oracle connection. Copy `connections.example.json` to `connections.json` and fill it in:
+The plugin no longer needs a QGIS Oracle connection. Fill in `connections.json` in the plugin folder (the zip ships it as a template). To keep it when the plugin is re-installed, save it as `st_geometry_connections.json` in your QGIS profile folder; that copy is used first:
 
 ```json
 {
@@ -517,7 +517,9 @@ The options below are fixed for each layer when it is added:
 
 Simplification is QGIS's own layer setting (Layer Properties → Rendering → *Simplify on provider side*, section 15).
 
-Two buttons: *Fastest settings* resets parallel sessions and plain scan and removes settings of older versions; *Run tests* checks the table selected in the Layers tab (section 23).
+Two buttons: *Restore defaults* resets parallel sessions and plain scan to their defaults (the fastest values) and removes settings of older versions; *Run tests* checks the table selected in the Layers tab (section 23).
+
+**Change source** - moves **every** ST Geometry layer of one connection to another, e.g. from the dev database to the production one. *From*: the connections the project's layers use, with their number of layers; *To*: any connection. *Owner → New owner*: the owners (schemas) of those layers, the same name by default - change one when it differs on the new database (it is also renamed inside query layers' SQL, never inside quoted text). **Check** tests every layer on the new connection without changing anything: the table with its geometry and key columns exists, the layer's columns exist (missing ones → WARNING, the layer is still moved), its filter and a query layer's SQL are valid there (parsed only, no rows read). **Change** moves the layers that passed; each keeps its id, name, style, labels, filter, query, joins, forms and place in the Layers panel, and what was measured on the old database (extent, row count, verified decoder) is measured again on the new one. **Undo** puts them back. Save the project to keep the change.
 
 **Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*). Only the **tables *List tables* shows** are listed (the `schemas` of the connection in `connections.json`), and only the **domains they use** (from `SDE.GDB_ITEMRELATIONSHIPS`; every domain if that is not readable).
 
