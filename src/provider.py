@@ -18,7 +18,6 @@ Optional params:
 import datetime
 import os
 import struct
-import math
 import decimal
 import time
 import traceback
@@ -42,7 +41,6 @@ from . import st_decoder
 from .backend import decoder_pref
 from . import domains as DOM
 from . import queryfields as QF
-from qgis.core import QgsAbstractGeometry
 
 DECODERS = {}   # layer label -> verified EsriDecoder (used by the benchmark)
 

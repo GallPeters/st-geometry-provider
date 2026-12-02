@@ -20,8 +20,6 @@ _registered = []
 
 def _domains(layer):
     """{field index: DescField} of an ST Geometry layer with descriptions."""
-    from .provider import DOMAIN_INFO
-    from .valuemaps import _label
     from qgis.core import QgsDataSourceUri
     u = QgsDataSourceUri(layer.source())
     if not (u.hasParam("stdomains") and u.param("stdomains") == "1"):

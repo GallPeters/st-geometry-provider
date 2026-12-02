@@ -238,7 +238,6 @@ def analyze(sql, owner, table, colnames):
         w0 = e.end()
         e2 = _END.search(restm, w0)
         wtext = rest[w0:e2.start() if e2 else len(rest)].strip()
-        wm = restm[w0:e2.start() if e2 else len(rest)]
         bad = re.search(r"\b(UNION|INTERSECT|MINUS)\b", restm) or re.search(r"\bROWNUM\b|\bLEVEL\b|\bPRIOR\b", s.upper())
         if wtext and not bad:
             quals = {al} if al else {_ident(p) for p in re.findall(_ID, rels[0][0])[-1:]}
@@ -273,7 +272,7 @@ def _requalify(text, quals):
             qm.append(1)
         else:
             qm.append(0)
-    out, last = [], 0
+    out = []
     for qual in quals:
         pat = r'(?<![\w$#"])%s\s*\.' % (re.escape(qual) if qual.isupper() else re.escape('"%s"' % qual))
         for m in re.finditer(pat, text, re.I if qual.isupper() else 0):

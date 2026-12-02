@@ -6,7 +6,7 @@ Suggestions pop up while typing (2+ letters, or after a dot); Ctrl+Space shows t
 import re
 
 from qgis.PyQt.QtCore import Qt, QStringListModel
-from qgis.PyQt.QtGui import QTextCursor, QFont
+from qgis.PyQt.QtGui import QFont
 from qgis.PyQt.QtWidgets import QPlainTextEdit, QCompleter
 
 KEYWORDS = """SELECT FROM WHERE AND OR NOT IN IS NULL LIKE BETWEEN EXISTS GROUP BY ORDER HAVING DISTINCT AS ON JOIN

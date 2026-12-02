@@ -9,7 +9,7 @@ from qgis.PyQt.QtCore import Qt, QTimer
 from qgis.PyQt.QtGui import QColor
 from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QComboBox, QPushButton, QLineEdit,
                                  QTreeWidget, QTreeWidgetItem, QCheckBox, QLabel, QMessageBox, QAbstractItemView,
-                                 QApplication, QPlainTextEdit, QSpinBox, QDoubleSpinBox, QTabWidget, QWidget,
+                                 QApplication, QPlainTextEdit, QSpinBox, QTabWidget, QWidget,
                                  QGroupBox, QSplitter, QTableWidget, QTableWidgetItem, QHeaderView)
 
 from . import compat as C
@@ -429,7 +429,6 @@ class AddLayerDialog(QDialog):
 
     def _cs_all_text(self):
         """The button is on only when there are layers to tick."""
-        on = C.qenum(Qt, "CheckState", "Checked")
         items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
         self.btn_cs_all.setEnabled(bool(items))
 
@@ -537,7 +536,6 @@ class AddLayerDialog(QDialog):
 
     def cs_refresh_keep(self):
         """After a change: the From list shows the new counts; results stay visible."""
-        from . import changesource as CS
         rows = [[it.text(c) for c in range(4)] for it in self._cs_items()]
         undo = self._cs_undo
         self.cs_refresh()
