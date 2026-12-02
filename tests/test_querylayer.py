@@ -58,6 +58,7 @@ RUNS = []
 _q = FakeConn.query
 
 
+KNOWN[GROUP_SQL + " ORDER BY t.NAME"] = KNOWN[GROUP_SQL]          # with columns of each feature left out
 COUNTS = []
 
 
@@ -76,6 +77,8 @@ def query(self, sql, params=None, arraysize=1000):
             rows = [r for r in rows if {"OBJECTID": r["oid"], "NAME": r["name"]}[col] in keys]
         return FakeRows(["C"], [(len(rows),)])
     if inner is None:
+        if "t.HEIGHT, t.CREATED, SUM(" in sql:
+            raise RuntimeError("ORA-00979: not a GROUP BY expression")
         if "BAD SQL" in sql.upper():
             raise RuntimeError("ORA-00923: FROM keyword not found where expected")
         return _q(self, sql, params, arraysize)
@@ -233,6 +236,15 @@ sp = QF.split_filter("(t.HEIGHT BETWEEN 1 AND 9) AND \"TOTAL_H\" > 5 AND (TOTAL_
                      ["TOTAL_H"], ["OBJECTID", "NAME", "HEIGHT"])
 check("filter split: table part -> Oracle, SQL-column part -> memory, both -> per feature",
       sp == ("t.HEIGHT BETWEEN 1 AND 9", '"TOTAL_H" > 5', "TOTAL_H < 9 OR NAME = 'x AND TOTAL_H'"), str(sp))
+xl = layer('SELECT t.NAME, t.HEIGHT, t.CREATED, SUM(t.HEIGHT) AS TOTAL_H FROM "GIS"."BLDG" t '
+           'WHERE t.HEIGHT > 20 GROUP BY t.NAME ORDER BY t.NAME')
+xf = list(xl.getFeatures())
+xq = xl.dataProvider()._q.sql if xl.isValid() else ""
+check("GROUP BY + more table columns (not grouped, ORA-00979): read per feature, left out of Oracle's SQL",
+      xl.isValid() and xl.fields().names() == ["OBJECTID", "NAME", "HEIGHT", "CREATED", "TOTAL_H"]
+      and sorted(f.id() for f in xf) == sorted(gw) and all(f["HEIGHT"] == gw[f.id()]["height"] for f in xf)
+      and "t.HEIGHT," not in xq and "t.CREATED" not in xq and "SUM(t.HEIGHT) AS TOTAL_H" in xq and "ORDER BY" in xq,
+      "%s | %s" % (xl.fields().names(), xq))
 hv = QF.analyze("SELECT t.NAME, SUM(t.LEN) S FROM GIS.BLDG t GROUP BY t.NAME HAVING SUM(t.LEN) > 5", "GIS", "BLDG", ["NAME", "LEN"])
 check("HAVING: count not by WHERE alone (exact = False)", hv["exact"] is False)
 

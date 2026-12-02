@@ -177,7 +177,7 @@ def _ident(t):
 def analyze(sql, owner, table, colnames):
     """What the SELECT list and FROM say: {items: [(output name, layer column or None)] or None,
     where: one-table WHERE that may be sent with every read, or None}."""
-    res = {"items": None, "where": None, "exact": False}
+    res = {"items": None, "where": None, "exact": False, "extra": [], "sql": None}
     s = _strip_comments(clean(sql))
     m = _mask(s)
     mu = m.upper()
@@ -259,6 +259,19 @@ def analyze(sql, owner, table, colnames):
         r"\b(UNION|INTERSECT|MINUS|HAVING|FETCH|OFFSET|CONNECT\s+BY|START\s+WITH)\b", restm) \
         and not re.search(r"\bROWNUM\b|\bLEVEL\b|\bPRIOR\b", s.upper())
     res["exact"] = bool(simple and (not (e and e.group(1) == "WHERE") or res["where"]))
+    # GROUP BY on the layer's table: plain table columns selected but not grouped (Oracle: ORA-00979) are
+    # columns of each feature - read with the feature, not sent to Oracle (e.g. t.TYPE next to a total per name)
+    g = re.search(r"\bGROUP\s+BY\b", restm)
+    if only_layer and g and not re.search(r"\b(UNION|INTERSECT|MINUS)\b", restm):
+        g2 = _END.search(restm, g.end())
+        gtext = rest[g.end():g2.start() if g2 else len(rest)]
+        grouped = {_ident(x).upper() for x in re.findall(r'(?:%s\.)?(%s)' % (_ID, _ID), gtext)}
+        extra = [i for i, (o, r) in enumerate(items) if r is not None and r.upper() not in grouped]
+        keep = [i for i in range(len(items)) if i not in extra]
+        if extra and any(items[i][1] is not None for i in keep):     # still joined on a grouped column
+            res["extra"] = [items[i][1] for i in extra]
+            res["items"] = [items[i] for i in keep]
+            res["sql"] = s[:a] + ", ".join(raw[i] for i in keep) + " " + s[b:]
     return res
 
 
@@ -328,6 +341,8 @@ def prepare(conn, sql, owner, table, geom, colnames, key, st_cols):
     q = Query()
     q.sql = clean(sql)
     an = analyze(q.sql, owner, table, colnames)
+    if an.get("sql"):
+        q.sql = an["sql"]                    # columns of each feature (not grouped) left out of Oracle's SQL
     try:
         rows = conn.query("SELECT * FROM (%s) q WHERE 1 = 0" % q.sql)
         try:
@@ -362,6 +377,9 @@ def prepare(conn, sql, owner, table, geom, colnames, key, st_cols):
     joins = [i for i in range(len(outs)) if plain[i] is not None and i not in geoms]
     if not computed and (keyi >= 0 or joins):
         _fast(conn, q, outs, plain, geoms, keyi, joins, key, an)
+        for c in an.get("extra") or []:
+            if c != key and c not in q.plain and c not in q.join:
+                q.plain.append(c)
     elif computed:
         q.mode = "result"
         q.geom = outs[computed[0]]
