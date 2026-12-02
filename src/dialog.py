@@ -220,7 +220,7 @@ class AddLayerDialog(QDialog):
         "btn_cs_undo": "Put the layers back on their previous connection.",
         "cs_result": "The layers of the From connection - all ticked; untick the ones to leave where they are. "
                      "Shows the result of Check / Change for each layer.",
-        "btn_cs_all": "Tick all layers, or untick all when they are all ticked.",
+        "btn_cs_all": "One click ticks all layers; when all are ticked, a click unticks them all.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
         "sch_items": "Feature classes, tables and domains. Click one to see its details.",
@@ -288,7 +288,7 @@ class AddLayerDialog(QDialog):
         grid.setColumnStretch(1, 1)
         lay.addWidget(box)
         btns = QHBoxLayout()
-        self.btn_add = QPushButton("Add")
+        self.btn_add = QPushButton("Add selected")
         self.btn_add.setDefault(True)
         self.btn_query = QPushButton("Query layer")
         btns.addStretch(1)
@@ -335,7 +335,7 @@ class AddLayerDialog(QDialog):
         self.cs_result.setRootIsDecorated(False)
         lay.addWidget(self.cs_result, 1)
         btns = QHBoxLayout()
-        self.btn_cs_all = QPushButton("Select all")
+        self.btn_cs_all = QPushButton("Select / Clear all")
         self.btn_cs_all.clicked.connect(self._cs_toggle_all)
         btns.addWidget(self.btn_cs_all)
         self.btn_cs_check = QPushButton("Check")
@@ -428,15 +428,15 @@ class AddLayerDialog(QDialog):
         self._cs_all_text()
 
     def _cs_all_text(self):
-        """'Clear all' when every layer is ticked, else 'Select all'."""
+        """The button is on only when there are layers to tick."""
         on = C.qenum(Qt, "CheckState", "Checked")
         items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
-        self.btn_cs_all.setText("Clear all" if items and all(it.checkState(0) == on for it in items) else "Select all")
         self.btn_cs_all.setEnabled(bool(items))
 
     def _cs_toggle_all(self):
         on, off = C.qenum(Qt, "CheckState", "Checked"), C.qenum(Qt, "CheckState", "Unchecked")
-        state = off if self.btn_cs_all.text() == "Clear all" else on
+        items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
+        state = off if items and all(it.checkState(0) == on for it in items) else on   # all ticked -> clear
         self.cs_result.blockSignals(True)
         for it in self._cs_items():
             if it.data(0, self._CS_ROLE):

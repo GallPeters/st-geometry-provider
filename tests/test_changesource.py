@@ -106,7 +106,7 @@ items = dlg._cs_items()
 check("tab: the From connection's layers listed, each with a tick, all ticked",
       sorted(it.text(1) for it in items) == ["buildings", "names"] and all(it.checkState(0) == _on for it in items)
       and dlg.cs_result.headerItem().text(0) == "" and dlg.cs_result.headerItem().text(1) == "Layer"
-      and dlg.btn_cs_all.text() == "Clear all")
+      and dlg.btn_cs_all.text() == "Select / Clear all")
 nm = next(it for it in items if it.text(1) == "names")
 nm.setCheckState(0, _off)
 dlg.cs_owners.item(0, 1).setText("GIS2")
@@ -119,14 +119,14 @@ dlg.cs_undo()
 dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
 dlg._cs_toggle_all()
-check("tab: 'Clear all' unticks every layer, then reads 'Select all'",
-      all(it.checkState(0) == _off for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Select all")
+check("tab: 'Select / Clear all' with all ticked -> unticks every layer",
+      all(it.checkState(0) == _off for it in dlg._cs_items()))
 dlg.cs_check()
 check("tab: nothing ticked -> 'Tick at least one layer', nothing checked", "Tick at least one" in dlg.status.text()
       and not dlg.btn_cs_apply.isEnabled())
 dlg._cs_toggle_all()
-check("tab: 'Select all' ticks every layer, then reads 'Clear all'",
-      all(it.checkState(0) == _on for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Clear all")
+check("tab: 'Select / Clear all' with some unticked -> ticks every layer",
+      all(it.checkState(0) == _on for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Select / Clear all")
 dlg.cs_owners.item(0, 1).setText("GIS2")
 check("tab: Change only after Check", not dlg.btn_cs_apply.isEnabled())
 dlg.cs_check()
