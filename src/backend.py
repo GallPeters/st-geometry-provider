@@ -48,12 +48,12 @@ _thick_tried = False
 
 # ----------------------------------------------------------------- settings
 # The user controls only the GENERAL settings (saved, applied to every ST Geometry layer at its next
-# redraw): parallel sessions, plain-scan threshold (% of the table), fast overview + pixel size, drawing
-# arcs and their segmentation tolerance. Everything else has a fixed default: driver auto (python-oracledb,
+# redraw): parallel sessions and the plain-scan threshold (% of the table). Simplification is QGIS's own
+# layer setting (Rendering > Simplify geometry > on provider side). Everything else has a fixed default: driver auto (python-oracledb,
 # fallback Qt OCI), local decoder where verified, no timing log. The set_* functions of fixed defaults
 # change them for this QGIS session only (tests, benchmark) and are never saved.
 
-_fixed = {"backend": "auto", "decoder": "auto", "timing": False, "index_max_rows": 0, "curves": "off"}
+_fixed = {"backend": "auto", "decoder": "auto", "timing": False, "index_max_rows": 0}
 
 
 def backend_pref():
@@ -67,7 +67,7 @@ def set_backend_pref(value):
 
 
 # fastest configuration of the general settings (also their defaults) - see reset_fast_defaults()
-FAST = {"parallel": 4, "scan_pct": 10, "overview": True, "overview_px": 1.0}
+FAST = {"parallel": 4, "scan_pct": 10}
 
 AUTO_SCAN_SHARE = 0.10          # default: plain scan when the view holds > 10 % of the table ...
 AUTO_SCAN_MIN = 50000           # ... and at least this many rows
@@ -114,71 +114,15 @@ def scan_threshold(setting, table_rows, pct=None):
     return max(AUTO_SCAN_MIN, int(share * (table_rows or 0)))
 
 
-def overview_enabled():
-    """Map rendering only: draw sub-pixel features as one pixel square per style value (no geometry fetch)."""
-    return str(_qs("stgeometry/overview", "1")) in ("1", "true", "True")
-
-
-def set_overview(on):
-    QgsSettings().setValue("stgeometry/overview", "1" if on else "0")
-
-
-def overview_pixels():
-    """Features whose envelope is smaller than this many screen pixels are drawn as merged pixel cells."""
-    try:
-        return max(0.1, min(50.0, float(_qs("stgeometry/overview_px", 1.0))))
-    except Exception:
-        return 1.0
-
-
-def set_overview_pixels(v):
-    QgsSettings().setValue("stgeometry/overview_px", float(v))
-
-
-def curves_mode():
-    """Arcs mode of layers whose source does not say (starcs): off. The arcs mode is chosen per layer
-    when it is added (starcs='curves' | 'segmentize'); this default is for tests / old layers only."""
-    return _fixed["curves"]
-
-
-def set_curves_mode(v):
-    _fixed["curves"] = v if v in ("off", "curves", "segmentize") else "off"
-
-
-def arcs_drawn():
-    """General setting: draw the true curves of layers added with arcs (off = ArcGIS densified shape)."""
-    return str(_qs("stgeometry/arcs", "1")) in ("1", "true", "True")
-
-
-def set_arcs_drawn(on):
-    QgsSettings().setValue("stgeometry/arcs", "1" if on else "0")
-
-
-def curve_tolerance():
-    """(type 'angle'|'distance', value): max angle in degrees, or max distance from the arc in metres."""
-    t = str(_qs("stgeometry/curve_tol_type", "angle"))
-    try:
-        v = float(_qs("stgeometry/curve_tol", 1.0 if t == "angle" else 0.05))
-    except Exception:
-        v = 1.0 if t == "angle" else 0.05
-    return (t if t in ("angle", "distance") else "angle"), max(v, 1e-6)
-
-
-def set_curve_tolerance(t, v):
-    QgsSettings().setValue("stgeometry/curve_tol_type", t)
-    QgsSettings().setValue("stgeometry/curve_tol", float(v))
-
-
-_OLD_KEYS = ("backend", "decoder", "timing", "index_max_rows", "curves", "parallel")
+_OLD_KEYS = ("backend", "decoder", "timing", "index_max_rows", "curves", "parallel", "overview", "overview_px",
+             "arcs", "curve_tol_type", "curve_tol")
 
 
 def reset_fast_defaults():
-    """Fastest general settings (arcs and their tolerance are left as chosen); also removes settings
-    of older versions that are no longer user choices."""
+    """Fastest general settings; also removes settings of older versions that are no longer user choices
+    (simplification is QGIS's own layer setting, arcs are not read)."""
     set_parallel_degree(FAST["parallel"])
     set_scan_percent(FAST["scan_pct"])
-    set_overview(FAST["overview"])
-    set_overview_pixels(FAST["overview_px"])
     try:
         qs = QgsSettings()
         for k in _OLD_KEYS:

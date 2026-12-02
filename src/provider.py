@@ -39,8 +39,7 @@ _CELL_P = struct.Struct("<BIIBIII10d").pack      # MultiPolygon( Polygon( 5-poin
 _CELL_PZ = struct.Struct("<BIIBIII15d").pack     # MultiPolygonZ
 from .expr_compiler import compile_filter
 from . import st_decoder
-from .backend import decoder_pref, overview_enabled, overview_pixels, curves_mode, curve_tolerance, arcs_drawn
-from . import st_curves
+from .backend import decoder_pref
 from . import domains as DOM
 from . import queryfields as QF
 from qgis.core import QgsAbstractGeometry
@@ -270,21 +269,8 @@ class StFeatureSource(QgsAbstractFeatureSource):
             self.env_tol = lambda v, r=16.0 / p._xyunits: r + 1e-9 * abs(v)
         else:
             self.env_tol = lambda v: 1e-6 * max(1.0, abs(v))
-        self.overview = overview_enabled()
-        self.overview_px = overview_pixels()
-        arcs = arcs_drawn() and p._curve_mode != "off"          # general setting: draw arcs (live)
-        self.cad_sql = ("t." + qi(p._cad)) if (p._cad and arcs) else None
-        self.curve_mode = p._curve_mode if arcs else "off"
-        self.curve_hint = p._curve_hint
         self.keep_z = QgsWkbTypes.hasZ(p._wkb) and not p._force2d
         self.geom_as = p._geom_as
-        ttype, tval = curve_tolerance()
-        TT = getattr(QgsAbstractGeometry, "SegmentationToleranceType", QgsAbstractGeometry)
-        if ttype == "angle":
-            self.seg = (math.radians(tval), TT.MaximumAngle)
-        else:
-            d = tval / 111320.0 if p._crs.isGeographic() else tval     # metres -> degrees for lat/lon data
-            self.seg = (d, TT.MaximumDifference)
         self.gcat = QgsWkbTypes.geometryType(p._wkb)
 
     def getFeatures(self, request=QgsFeatureRequest()):
@@ -408,25 +394,25 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             self._engine.prepareGeometry()
             self._rect_geom = rg
 
-        # ---- fast overview (map rendering only): QGIS passes the pixel size as simplification
-        # tolerance. Features whose stored envelope is smaller than the cell size get NO geometry
-        # columns (no blob, no Esri conversion) - only their cell; they are merged per cell and
-        # style value on the client. One query, so the spatial filter runs once.
+        # ---- provider-side simplification (QGIS: Layer Properties > Rendering > Simplify geometry +
+        # "Simplify on provider side"; QGIS stops asking past its maximum scale). Features whose stored
+        # envelope is smaller than the threshold get NO geometry columns (no blob, no Esri conversion) -
+        # only their cell; they are merged per cell and style value on the client. One query.
         self._ov = False
         self._tol = 0.0
         try:
             sm = req.simplifyMethod()
-            if (s.overview and self._want_geom and not self._exact and self._dist_geom is None
+            if (self._want_geom and not self._exact and self._dist_geom is None
                     and C.SIMPLIFY_NONE is not None and sm.methodType() != C.SIMPLIFY_NONE
+                    and not sm.forceLocalOptimization()
                     and sm.tolerance() > 0 and ftype in (C.FILTER_NONE, C.FILTER_EXPR)
                     and not (fe is not None and fe.needsGeometry())):
                 # QGIS tolerance = simplification threshold (px) x map units per pixel
-                px = float(sm.tolerance()) / (float(sm.threshold()) if sm.threshold() > 0 else 1.0)
                 self._ov = True
-                self._tol = px * s.overview_px
-                self._plan_info += " overview=%.3gpx cell=%.3g" % (s.overview_px, self._tol)
+                self._tol = float(sm.tolerance())
+                self._plan_info += " provider-simplify threshold=%.3gpx cell=%.3g" % (sm.threshold(), self._tol)
         except Exception as e:
-            C.log("overview mode not available: %s" % e, "info")
+            C.log("provider-side simplification not available: %s" % e, "info")
 
         g = s.geom_sql
         if self._ov:
@@ -484,13 +470,6 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                         esel[j] = "CASE WHEN %s THEN %s END" % (same, e)
         if esel is None:
             esel = sel
-        self._has_cad = bool(self._need_geom and s.cad_sql)
-        if self._has_cad:
-            # arcs of a shape with another SRID would be drawn in that other coordinate system: never read
-            cad = ("CASE WHEN %s THEN %s END" % (same, s.cad_sql)) if same else s.cad_sql
-            sel.append(W(cad if not s.changed_sql else s.cad_sql))
-            if esel is not sel:
-                esel.append(W(cad))
         if self._ov:                                           # last two columns: cell of sub-cell rows
             sel += ["CASE WHEN %s THEN FLOOR(%s.minx / %s) END" % (small_s, g, tol),
                     "CASE WHEN %s THEN FLOOR(%s.miny / %s) END" % (small_s, g, tol)]
@@ -641,8 +620,8 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         self._geom_ok_type = s.wkb
         # batch decoding only when the geometry columns (entity, numpts, area, points, wkb) are selected
         self._batch_dec = bool(self._need_geom and s.dec is not None and getattr(s.dec, "batch_capable", False))
-        # batch output is the plain Multi(Z) layer type unless the layer converts or uses curves
-        self._pre_typed = bool(self._batch_dec and not s.geom_as and not QgsWkbTypes.isCurvedType(s.wkb)
+        # batch output is the plain Multi(Z) layer type unless the layer converts its shapes
+        self._pre_typed = bool(self._batch_dec and not s.geom_as
                                and not QgsWkbTypes.hasM(s.wkb) and s.dec.keep_z == QgsWkbTypes.hasZ(s.wkb))
 
     # ----------------------------------------------------------- iteration
@@ -676,7 +655,6 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
 
     def _predecode(self, batch):
         """Batch-decode the POINTS blobs of rows that need the local decoder (numpy)."""
-        cad = self._has_cad
         ov = self._ov
         idx, ents, npts, blobs, envs = [], [], [], [], []
         for j, row in enumerate(batch):
@@ -684,12 +662,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                 if row[-2] is not None:
                     continue                       # sub-cell row: no geometry
                 row = row[:-2]
-            if cad:
-                if row[-1] is not None:
-                    continue                       # true curve row
-                r = row[:-1]
-            else:
-                r = row
+            r = row
             if r[-1] is None and r[-2] is not None:
                 idx.append(j)
                 ents.append(r[-9])
@@ -753,21 +726,6 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             self._bad_info = "WKB type %s, envelope %s, WKB box %s" % (
                 t, ",".join("%.6g" % float(v) for v in env), b.toString(6))
         return None
-
-    def _arcs_in_place(self, geom, env):
-        """True-curve geometry where Esri's (densified) shape is: its box may bulge a little past the
-        stored envelope, never more than 2 % of its size. Otherwise (e.g. arcs left from an earlier shape
-        by a process that changed only SHAPE) the densified shape is drawn instead."""
-        if geom.isNull() or env[0] is None:
-            return True
-        try:
-            e = [float(v) for v in env]
-            b = geom.boundingBox()
-            tol = 0.02 * math.hypot(e[2] - e[0], e[3] - e[1]) + self._s.env_tol(max(abs(v) for v in e))
-            return all(abs(a - x) <= tol for a, x in
-                       zip(e, (b.xMinimum(), b.yMinimum(), b.xMaximum(), b.yMaximum())))
-        except (TypeError, ValueError):
-            return True
 
     def _server_geom(self, fid):
         """Esri conversion for a single row the local decoder did not accept."""
@@ -876,19 +834,8 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                     else:
                         row = row[:-2]
                 if not cell and self._need_geom:
-                    if self._has_cad:
-                        cad = row[-1]
-                        row = row[:-1]
-                        if cad is not None:
-                            geom, _off = st_curves.to_geometry(bytes(cad), s.keep_z, s.curve_hint)
-                            if geom is not None and not self._arcs_in_place(geom, row[-6:-2]):
-                                geom = None                    # arcs elsewhere than Esri's shape: densified shape
-                            if geom is not None and s.curve_mode == "segmentize":
-                                geom = QgsGeometry(geom.constGet().segmentize(s.seg[0], s.seg[1]))
                     w = row[-1]
-                    if geom is not None:
-                        pass                                   # true curve already built
-                    elif pre is not None:
+                    if pre is not None:
                         geom = pre                             # decoded with the batch
                         typed = self._pre_typed
                     elif s.dec is None or w is not None:
@@ -1100,11 +1047,6 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._dec = None
         self._dec_info = "not checked"
         self._xyunits = None
-        self._cad = None
-        self._curve_ok = False
-        self._curve_hint = None
-        self._curve_cache = None
-        self._curve_mode = "off"
         self._geom_as = ""
         self._changed_sql = None
         self._base_rel = ""
@@ -1338,16 +1280,8 @@ class StGeometryProvider(QgsVectorDataProvider):
                 C.log("%s: local decoder %s" % (self._label, self._dec_info))
                 DEC_INFO[self._label] = self._dec_info
 
-            # ---- true curves (arcs) kept by ArcGIS in SE_ANNO_CAD_DATA / GDB_GEOMATTR_DATA
-            cadcols = [c[0] for c in cols if c[0].upper() in st_curves.CURVE_COLUMNS and (c[1] or "").upper() == "BLOB"]
-            # arcs mode chosen per layer when it was added (starcs); layers without it: off
-            self._curve_mode = u.param("starcs") if u.hasParam("starcs") else curves_mode()
-            if self._curve_mode not in ("curves", "segmentize"):
-                self._curve_mode = "off"
-            if cadcols and self._curve_mode != "off":
-                self._setup_curves(conn, base, geom, cadcols[0], u)
-            if not (self._curve_ok and self._curve_mode == "curves"):
-                self._wkb = QgsWkbTypes.linearType(self._wkb)
+            # Esri's shape (arcs already as short segments, exactly what ArcGIS draws)
+            self._wkb = QgsWkbTypes.linearType(self._wkb)
 
             # ---- load polygons as lines (boundaries) or points (centroid inside)
             self._geom_as = u.param("stgeomas") if u.hasParam("stgeomas") else ""
@@ -1432,9 +1366,8 @@ class StGeometryProvider(QgsVectorDataProvider):
         if self._key_range is not None:
             u.removeParam("stkeys")
             u.setParam("stkeys", "%d,%d" % self._key_range)
-        if self._curve_cache:
-            u.removeParam("stcurve")
-            u.setParam("stcurve", self._curve_cache)
+        for old in ("stcurve", "starcs"):                 # arcs are no longer read (older sources)
+            u.removeParam(old)
         u.setWkbType(self._wkb)
         if getattr(self, "_dec_cache", None):
             u.removeParam("stdec")
@@ -1503,36 +1436,6 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._ext_exact = True
         self._count = len(out)
         C.log("%s: query layer (computed shapes) - %d feature(s) kept" % (self._label, len(out)))
-
-    def _setup_curves(self, conn, base, geom, cadcol, u):
-        cached = u.param("stcurve") if u.hasParam("stcurve") else ""
-        keep_z = QgsWkbTypes.hasZ(self._wkb) and not self._force2d
-        if cached.startswith("ok"):
-            self._curve_ok = True
-            try:
-                self._curve_hint = int(cached.split(";")[1])
-            except Exception:
-                self._curve_hint = None
-            info = "ON (verified when added)"
-        elif cached in ("none", "fail"):
-            info = "off (%s when the layer was added; re-add to retry)" % ("no curves" if cached == "none" else "not recognised")
-        else:
-            g = "t." + qi(geom)
-            c = "t." + qi(cadcol)
-            try:
-                rows = conn.fetchall("SELECT %s.minx, %s.miny, %s.maxx, %s.maxy, sde.st_asbinary(%s), %s FROM %s t "
-                                     "WHERE %s IS NOT NULL AND ROWNUM <= 50" % (g, g, g, g, g, c, base, c))
-                ok, hint, info = st_curves.verify(rows, keep_z)
-            except Exception as e:
-                ok, hint, info = False, None, "error: %s" % e
-            self._curve_ok = bool(ok)
-            self._curve_hint = hint
-            self._curve_cache = ("ok;%s" % (hint if hint is not None else -1)) if ok else ("none" if ok is None else "fail")
-        if self._curve_ok:
-            self._cad = cadcol
-            if self._curve_mode == "curves":
-                self._wkb = QgsWkbTypes.curveType(self._wkb)
-        C.log("%s: true curves (%s) %s" % (self._label, cadcol, info))
 
     def _setup_evw_hybrid(self, conn, owner, table, base, key):
         """Fast exact read of the versioned view: features that were never edited (not in the A/D delta
@@ -1891,6 +1794,8 @@ class StGeometryProvider(QgsVectorDataProvider):
     def capabilities(self):
         if C.CAP_SELECT_AT_ID is None:
             return super().capabilities()
+        if C.CAP_SIMPLIFY is not None and not (self._q is not None and self._q.mode == "result"):
+            return C.CAP_SELECT_AT_ID | C.CAP_SIMPLIFY       # small features not fetched when drawing zoomed out
         return C.CAP_SELECT_AT_ID
 
     def featureSource(self):  # noqa: N802

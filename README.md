@@ -14,10 +14,10 @@
 ## Features
 - ST_Geometry tables open as normal QGIS layers: styling, labels, attribute table, identify, filters.
 - No ArcGIS, no database changes, no conversion to SDO_GEOMETRY.
-- Fast by default: local geometry decoding, bulk fetching, parallel sessions, fast overview.
+- Fast by default: local geometry decoding, bulk fetching, parallel sessions, provider-side simplification (QGIS's own *Simplify on provider side*).
 - Esri **domain and subtype descriptions** next to the raw codes, exact per subtype.
 - Load polygons as **lines** (boundaries) or **points** (centroid, always inside).
-- Optional fast overview for millions of features, and true curves (arcs).
+- Query layers from your own SQL (joins, GROUP BY, Esri spatial functions), editable from the layer menu.
 
 ## Install
 1. Download [`releases/st_geometry_provider-1.7.zip`](releases/st_geometry_provider-1.7.zip).

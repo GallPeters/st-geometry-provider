@@ -256,9 +256,7 @@ Edited shapes stored with another SRID than the layer (e.g. written by an SQL/ET
 The same protection applies on every path (1.7):
 - **Local decoder off** (not verified for the table): Esri converts every shape, and Esri's stored envelope is read with it; a shape that does not match it is not drawn.
 - **Versioned view read directly** (the delta tables are not visible to the user, so no hybrid read): shapes with another SRID than the layer are not drawn (whether `sde.st_transform` works for them cannot be checked cheaply there).
-- **Arcs on:** arcs read from the true-curve column must lie where Esri's shape is (within 2 % of its size); otherwise the densified shape is drawn. Arcs of a shape with another SRID are never read.
-
-*Run tests* → **EVW code** ends with `L=1/0` (local decoder on/off) and `A=1/0` (arcs read).
+*Run tests* → **EVW code** ends with `L=1/0` (local decoder on/off).
 
 **Which version:** Esri's `<TABLE>_EVW` shows the version state set in the Oracle session, and keeps it while the session lives. The plugin reuses sessions (pool), so each time a session is taken it is set to the **current state of DEFAULT** with `sde.version_util.set_current_version` - the map shows what ArcGIS shows on DEFAULT. Without versions, or without the right to call it, nothing is set (reported as `V=0` / `V=-` in the Sea code).
 
@@ -383,11 +381,11 @@ Measurements showed that the **per-row conversion on the server** (`sde.st_asbin
 
 ---
 
-## 15. Fast overview inside the single live layer
+## 15. Provider-side simplification (fast overview) inside the single live layer
 
 **Goal:** one live layer that stays fast when millions of features are in view, with no second layer and no cache.
 
-**How:** when QGIS draws a layer, its request carries the **size of one screen pixel** (the simplification tolerance; on by default, 1 pixel). The plugin keeps **one query** (the spatial filter runs once), but the geometry columns depend on each feature's stored envelope:
+**How:** when QGIS draws a layer with *Simplify geometry* on, its request carries the simplification threshold in map units (threshold pixels × the size of one pixel). The plugin keeps **one query** (the spatial filter runs once), but the geometry columns depend on each feature's stored envelope:
 
 | Feature | What Oracle returns |
 |---|---|
@@ -403,13 +401,14 @@ On your PC, sub-cell features with the **same cell and the same style values are
 - Styles based on geometry (e.g. colour by `$area`, geometry generators) see the pixel square for sub-pixel features.
 - Labels on sub-pixel features are placed on the pixel square. Such labels are usually hidden by label collision anyway.
 
-**Control (dialog):** *Fast overview: draw features smaller than [N px] as pixel cells*.
-- **On by default** (fastest). Untick it to always draw full geometries. It applies to all layers from the next redraw.
-- **N** (0.5–10 px, default 1). Features whose envelope is smaller than N screen pixels are merged into N-pixel cells. Higher N means faster but coarser at small scales.
+**Control: QGIS's own layer setting** (1.7; no plugin setting) - Layer Properties → Rendering → **Simplify geometry**:
+- **Simplify on provider side if possible** - ticked: sub-threshold features are not fetched (this section); unticked: every shape is fetched and QGIS simplifies on your PC as for any provider. The plugin ticks it **once** for every ST Geometry layer that enters a project (marked in the project, so unticking it is kept).
+- **Simplification threshold** (pixels, default 1) - the cell size. Higher = faster but coarser when zoomed out.
+- **Maximum scale at which the layer should be simplified** - zoomed in past it, QGIS asks for no simplification and every shape is read.
+- **Simplification algorithm** - QGIS's own simplification of the shapes it draws; the plugin only decides which shapes are fetched.
+- *Simplify geometry* unticked: no simplification at all.
 
-It needs QGIS's standard drawing optimisation, which is on by default in QGIS Desktop (Layer Properties → Rendering → *Simplify geometry*). That's how the pixel size reaches the provider. This was verified in QGIS 4.2.3: a render request carries `OptimizeForRendering` with a tolerance of exactly one pixel in map units.
-
-The timing log shows `overview=<N>px cell=<cell size>` on the start line and `cells=<merged rows>` on the end line.
+The timing log shows `provider-simplify threshold=<N>px cell=<cell size>` on the start line and `cells=<merged rows>` on the end line.
 
 
 ---
@@ -429,36 +428,9 @@ The timing log shows `overview=<N>px cell=<cell size>` on the start line and `ce
 
 ---
 
-## 17. True curves (arcs) with your own segmentation
+## 17. Arcs
 
-**Where arcs live.** ST_GEOMETRY stores a *densified* copy of curved features: many short straight segments chosen by ArcGIS. The real curve definition (circular arcs, Bézier curves) is kept in an extra BLOB column: `SE_ANNO_CAD_DATA` in Oracle, `GDB_GEOMATTR_DATA` elsewhere. It's stored only for features that actually have curves.
-
-**Format.** Esri's *extended shape buffer*: shape type, bounding box, parts, points, Z/M, then a list of *segment modifiers*. Each modifier says "segment *i* is a circular arc through point P", "…around center C, clockwise or counter-clockwise", or "…a cubic Bézier". The parser follows GDAL's implementation of this format (`ogrpgeogeometry.cpp`).
-
-| Curve type | Handling |
-|---|---|
-| Circular arc (interior-point or center form, CW/CCW, full circle) | **True arc** (`CircularString` inside a `CompoundCurve`) |
-| Cubic Bézier | Sampled into 32 points (QGIS has no Bézier type) |
-| Elliptic arc | Not handled. That feature uses the ArcGIS densified shape. |
-
-**Self-check.** When a layer is added, up to 50 curved features are decoded and compared with their densified ST shape (Hausdorff distance ≤ 2% of the feature size). Curves are only used if all decoded features match. The result is stored in the layer source (`stcurve=`), and the log shows `true curves (SE_ANNO_CAD_DATA) ON (verified n/n …)` or the reason it's off.
-
-**Cost.** The curve column is fetched together with the geometry. It's NULL (nearly free) for every feature without curves.
-
-### Your control (Layers tab → *Arcs (true curves)*, per layer when it is added)
-| Mode | What you see | Layer type |
-|---|---|---|
-| **Off** (default) | ArcGIS densified shape (as before) | MultiPolygon(Z) / MultiLineString(Z) |
-| **True curves – QGIS segments them** | Real arcs. QGIS breaks them only for display, using **Settings → Options → Rendering → Curve segmentation**: *tolerance type* = maximum angle **or** maximum difference (distance from the arc), plus the *tolerance* value. Identify and measure show true arcs; vertex editing tools see arc vertices. | MultiSurface(Z) / MultiCurve(Z) |
-| **True curves segmented by the plugin with:** *max angle (°)* or *max distance from arc (m)* + value | Arcs broken by the plugin with your tolerance. Distance is in metres, converted to degrees for lat/lon data (1° ≈ 111,320 m). | MultiPolygon(Z) / MultiLineString(Z) |
-
-The mode is chosen per layer when it is added (stored as `starcs=` in its source); changing it means re-adding the layer, because the layer's geometry type depends on it. In the **General settings** tab, *Draw arcs of layers added with arcs* switches arcs off (densified shape) or on again for every layer at once, and the segmentation tolerance applies at once to layers added with *segmented by the plugin*.
-
-**Tested in QGIS 4.2.3** with synthetic arcs: a polygon with a half-circle edge (center form), and a hole whose edge is an arc (interior-point form):
-- The area of the true-curve polygon equals square + half disc exactly.
-- The hole stays a hole.
-- Segment counts follow the setting: 10° → 22 vertices, 1° → 184, 1 m → 16, 1 cm → 122.
-- Curve layers render.
+Esri stores every shape with its arcs already as short segments; that is what ArcGIS draws and what the plugin draws. Since 1.7 the plugin no longer reads the separate true-curve column (`SE_ANNO_CAD_DATA` / `GDB_GEOMATTR_DATA`) and has no arc settings - one way to draw, the same as ArcGIS, nothing to configure. Layers saved with arcs by an older version open with Esri's shape (their `starcs=` / `stcurve=` are dropped from the source).
 
 ---
 
@@ -469,7 +441,7 @@ Profiled with cProfile on 20,000 features inside QGIS 4.2.3. Each change was che
 | Change | Effect |
 |---|---|
 | **Batch decoding with numpy.** Rows are consumed 1,000 at a time. The Esri `POINTS` blobs of a whole batch are decoded in one pass (integer parsing, signs, difference sums, grid scaling, ring-closure checks), and each feature then only gets its bytes sliced and handed to QGIS. | Local decoding **~2.5× faster** (≈9 µs vs 23 µs per feature). Tested byte-identical to the per-feature decoder on 24,000 random features: 2D/3D, all four Z layouts, points, lines, polygons, truncated rows. **0 differences.** |
-| Rows the batch can't handle (multi-ring polygons, curve rows, truncated or mixed 2D/3D rows) | Fall through to the unchanged per-feature path |
+| Rows the batch can't handle (multi-ring polygons, truncated or mixed 2D/3D rows) | Fall through to the unchanged per-feature path |
 | Raw WKB handed to QGIS directly (no `QByteArray` wrapper) | −0.8 µs per feature |
 | Overview pixel cells written directly as WKB in the layer's type | **2.2× faster** per cell, identical geometry |
 | numpy missing | Automatically falls back to per-feature decoding |
@@ -486,7 +458,7 @@ Add-layer dialog → **Load polygons as** (polygon tables only):
 | Mode | Geometry per feature | Layer type |
 |---|---|---|
 | Polygons (default) | as stored | MultiPolygon(Z) |
-| **Lines** | the polygon's boundary: every ring (outer rings and holes) becomes a line | MultiLineString(Z) (MultiCurve with true curves) |
+| **Lines** | the polygon's boundary: every ring (outer rings and holes) becomes a line | MultiLineString(Z) |
 | **Points** | the **centroid**. If the centroid falls outside the polygon (U/L shapes, multipart features), QGIS's *point on surface* is used, a point guaranteed to lie inside. Z is taken from the polygon. | Point(Z) |
 
 - **Per layer, not global.** The mode is stored in the layer source (`stgeomas='boundary'` or `'point'`), so the same table can be added several times, e.g. as polygons and as labelled points.
@@ -535,7 +507,6 @@ The options below are fixed for each layer when it is added:
 |---|---|---|
 | Force 2D | **Ticked** | Smaller geometries; the decoder needs no Z verification |
 | Polygons as | Polygons | Lines (boundaries) or points (centroid inside); polygon tables only, ignored for others |
-| Arcs | Off | Off / on, QGIS segments them / on, segmented by the plugin (see the section on arcs) |
 
 **General settings** - saved in your QGIS profile and applied **at once to every ST Geometry layer in the project** (they are redrawn):
 
@@ -543,11 +514,10 @@ The options below are fixed for each layer when it is added:
 |---|---|---|
 | Parallel sessions | **4** | Large reads split into view strips (index plan) or OBJECTID ranges (scan). |
 | Plain scan above | **10 %** of the table (at least 50,000 rows) | Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row. |
-| Fast overview | **On**, 1 px | No geometry fetched for sub-pixel features (map drawing only) |
-| Draw arcs | On | Off = ArcGIS densified shape for every layer |
-| Arc segments | max angle 1° | For layers added with *segmented by the plugin* |
 
-Two buttons: *Fastest settings* resets parallel sessions, plain scan and fast overview (arcs are left as chosen) and removes settings of older versions; *Run tests* checks the table selected in the Layers tab (section 23).
+Simplification is QGIS's own layer setting (Layer Properties → Rendering → *Simplify on provider side*, section 15).
+
+Two buttons: *Fastest settings* resets parallel sessions and plain scan and removes settings of older versions; *Run tests* checks the table selected in the Layers tab (section 23).
 
 **Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*). Only the **tables *List tables* shows** are listed (the `schemas` of the connection in `connections.json`), and only the **domains they use** (from `SDE.GDB_ITEMRELATIONSHIPS`; every domain if that is not readable).
 

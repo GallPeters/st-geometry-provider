@@ -45,6 +45,8 @@ SIMPLIFY_NONE = resolve((_QSM, "MethodType.NoSimplification"), (_QSM, "NoSimplif
 TRANSFORM_REVERSE = resolve((Qgis, "TransformDirection.Reverse"),)
 
 CAP_SELECT_AT_ID = resolve((Qgis, "VectorProviderCapability.SelectAtId"), (QgsVectorDataProvider, "SelectAtId"))
+# provider-side simplification (QGIS: Rendering > Simplify geometry > "Simplify on provider side")
+CAP_SIMPLIFY = resolve((Qgis, "VectorProviderCapability.SimplifyGeometries"), (QgsVectorDataProvider, "SimplifyGeometries"))
 
 GEOM_POINT = resolve((Qgis, "GeometryType.Point"), (QgsWkbTypes, "PointGeometry"))
 GEOM_LINE = resolve((Qgis, "GeometryType.Line"), (QgsWkbTypes, "LineGeometry"))

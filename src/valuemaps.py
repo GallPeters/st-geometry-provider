@@ -58,8 +58,30 @@ def apply_value_maps(layer):
         return 0
 
 
+def provider_simplify_default(layer):
+    """Layer Properties > Rendering > Simplify geometry > "Simplify on provider side": ticked once for every
+    ST Geometry layer (features smaller than the threshold are not fetched when drawing zoomed out). Done
+    once per layer (marked in the project), so a user who unticks it keeps it unticked."""
+    try:
+        if layer is None or layer.providerType() != PROVIDER_KEY or not layer.isValid():
+            return False
+        if layer.customProperty("stgeometry/simplify") is not None:
+            return False
+        if C.CAP_SIMPLIFY is None or not (layer.dataProvider().capabilities() & C.CAP_SIMPLIFY):
+            return False
+        m = layer.simplifyMethod()
+        m.setForceLocalOptimization(False)
+        layer.setSimplifyMethod(m)
+        layer.setCustomProperty("stgeometry/simplify", "provider")
+        return True
+    except Exception as e:
+        C.log("provider-side simplification not set: %s" % e, "info")
+        return False
+
+
 def _on_layers_added(layers):
     for lyr in layers:
+        provider_simplify_default(lyr)
         apply_value_maps(lyr)
 
 

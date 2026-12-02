@@ -328,6 +328,32 @@ FAKE = FakeBackend()
 B.get_backend = lambda u: FAKE
 P.get_backend = lambda u: FAKE
 
+# test helper: the per-layer QGIS choice "Simplify on provider side" for reads made by tests
+# (None = leave QGIS's request as it is; True / False = ticked / unticked)
+OV = [None]
+
+
+def _set_overview(on):
+    OV[0] = None if on is None else bool(on)
+
+
+B.set_overview = _set_overview
+B.set_overview_pixels = lambda v: None
+B.set_curves_mode = lambda v: None
+_build0 = P.StFeatureIterator._build
+
+
+def _ov_build(self):
+    if OV[0] is not None:
+        sm = self._req.simplifyMethod()
+        if sm.methodType() != P.C.SIMPLIFY_NONE:
+            sm.setForceLocalOptimization(not OV[0])
+            self._req.setSimplifyMethod(sm)
+    return _build0(self)
+
+
+P.StFeatureIterator._build = _ov_build
+
 # ------------------------------------------------------------------ tests
 results = []
 
@@ -355,8 +381,6 @@ def check(name, cond, info=""):
 try:
     check("provider registered", P.register_provider())
     B.set_parallel_degree(1)
-    B.set_overview(True)
-    B.set_overview_pixels(1.0)
     B.set_decoder_pref("auto")
     uri = "stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stforce2d='0' stcalcext='1'"
     t0 = time.time()
@@ -447,13 +471,18 @@ try:
         pump()
         return job.renderedImage(), time.time() - t
 
+    from src import valuemaps as V
+    check("new ST layer: QGIS 'Simplify on provider side' ticked once (kept if the user unticks it)",
+          V.provider_simplify_default(lyr) and not lyr.simplifyMethod().forceLocalOptimization()
+          and not V.provider_simplify_default(lyr))
     REQS.clear()
     img, dt = render(lyr, lyr.extent())
     print("    render request simplify:", REQS)
     starts = [l for l in LOG if "[timing]" in l and " start " in l]
     ends = [l for l in LOG if "[timing]" in l and " rows=" in l]
     check("render full extent", not img.isNull(), "%.2fs" % dt)
-    check("overview activated in real render", any("overview=1px" in l for l in starts), starts[0] if starts else "no timing line")
+    check("provider-side simplification in a real render (threshold 1 px)", any("provider-simplify threshold=1px" in l for l in starts),
+          starts[0] if starts else "no timing line")
     ends_ov = [l for l in LOG if "[timing]" in l and " rows=" in l]
     check("overview: one statement, sub-pixel rows merged on the client",
           len(SQL_LOG) == 1 and "FLOOR(" in SQL_LOG[0] and any(" cells=" in l and " cells=0 " not in l for l in ends_ov),
@@ -464,18 +493,32 @@ try:
     nonwhite = sum(1 for xx in range(0, img.width(), 7) for yy in range(0, img.height(), 7) if img.pixel(xx, yy) & 0xFFFFFF != 0xFFFFFF)
     check("something drawn", nonwhite > 50, "%d sampled pixels" % nonwhite)
 
-    B.set_overview_pixels(3.0)
+    m = lyr.simplifyMethod()
+    m.setThreshold(3.0)
+    lyr.setSimplifyMethod(m)
     render(lyr, lyr.extent())
     st = [l for l in LOG if " start " in l]
-    check("overview tolerance setting used (3 px)", any("overview=3px" in l for l in st), st[0] if st else "")
-    B.set_overview_pixels(1.0)
+    check("QGIS simplification threshold used (3 px)", any("threshold=3px" in l for l in st), st[0] if st else "")
+    m.setThreshold(1.0)
+    m.setMaximumScale(1.0)
+    lyr.setSimplifyMethod(m)
+    ms_scale = 1e12                                 # zoomed in past QGIS's maximum scale: no simplification
+    m.setMaximumScale(ms_scale)
+    lyr.setSimplifyMethod(m)
+    render(lyr, lyr.extent())
+    check("zoomed in past QGIS's maximum simplification scale: every shape read", not any("FLOOR(" in q for q in SQL_LOG))
+    m.setMaximumScale(1.0)
+    lyr.setSimplifyMethod(m)
     # exactness outside rendering: a rect request without render optimization must return real geometry
     fs = list(lyr.getFeatures(QgsFeatureRequest().setFilterRect(lyr.extent())))
     check("non-render rect request is exact (no pixel cells)", len(fs) == N and abs(fs[0].geometry().area() - ROWS[fs[0].id()-1]["area"]) < 1e-15, str(len(fs)))
-    B.set_overview(False)
+    m = lyr.simplifyMethod()
+    m.setForceLocalOptimization(True)
+    lyr.setSimplifyMethod(m)
     img2, dt2 = render(lyr, lyr.extent())
-    check("render with overview off", not any("FLOOR(" in q for q in SQL_LOG), "%.2fs" % dt2)
-    B.set_overview(True)
+    check("'Simplify on provider side' unticked: every shape read", not any("FLOOR(" in q for q in SQL_LOG), "%.2fs" % dt2)
+    m.setForceLocalOptimization(False)
+    lyr.setSimplifyMethod(m)
 
     # zoomed in: index plan
     zx, zy = ROWS[0]["minx"], ROWS[0]["miny"]

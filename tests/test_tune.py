@@ -50,7 +50,8 @@ QgsApplication.processEvents()
 check("three tabs: Layers, General settings, Scheme",
       [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())] == ["Layers", "General settings", "Scheme"])
 check("Layers tab: list, add and the load-time options shown (not hidden)",
-      all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as, dlg.arcs))
+      all(w.isVisible() for w in (dlg.tree, dlg.btn_add, dlg.btn_list, dlg.chk_2d, dlg.geom_as))
+      and not hasattr(dlg, "arcs")
       and not dlg.parallel.isVisible() and not dlg.btn_test.isVisible())
 from qgis.PyQt.QtWidgets import QPushButton as _PB, QToolButton as _TB, QLabel as _LB
 check("minimal: only List tables, Add, Query layer, Fastest settings, Run tests, Refresh buttons; no tool menu, no Close",
@@ -64,11 +65,11 @@ _inputs = [w for k in (_PB, _CB, _CK, _SB, _DSB, _LE, _TW, _TBW) for w in dlg.fi
            if not isinstance(w.parent(), (_SB, _DSB, _CB))]
 _no_tip = [w.objectName() or w.__class__.__name__ + ":" + (getattr(w, "text", lambda: "")() or "") for w in _inputs
            if len(w.toolTip().strip()) < 15]
-check("tooltips: every option, list and button describes itself", len(_inputs) >= 20 and not _no_tip,
+check("tooltips: every option, list and button describes itself", len(_inputs) >= 15 and not _no_tip,
       "%d widgets, missing: %s" % (len(_inputs), _no_tip))
 _tr = _Qt.ItemDataRole.ToolTipRole
 check("tooltips: each choice of a list, each option label and each tab",
-      all(cb.itemData(i, _tr) for cb in (dlg.geom_as, dlg.arcs, dlg.curve_type) for i in range(cb.count()))
+      all(cb.itemData(i, _tr) for cb in (dlg.geom_as,) for i in range(cb.count()))
       and all(l.toolTip() for l in dlg.findChildren(_LB) if l.text().endswith(":"))
       and all(dlg.tabs.tabToolTip(i) for i in range(dlg.tabs.count())))
 check("minimal: no explanation texts (every label short)",
@@ -78,9 +79,10 @@ check("options without a user choice are gone (driver, decoder, timing, EVW, typ
                                         "chk_ext", "chk_desc", "idx_max", "adv")))
 dlg.tabs.setCurrentIndex(1)
 QgsApplication.processEvents()
-check("General settings tab: parallel, plain scan %, overview + px, draw arcs + tolerance, Fastest settings, Run tests",
-      all(w.isVisible() for w in (dlg.parallel, dlg.scan_pct, dlg.chk_ov, dlg.ov_px, dlg.chk_arcs, dlg.curve_type,
-                                  dlg.curve_val, dlg.btn_fast, dlg.btn_test)) and dlg.scan_pct.suffix().strip().startswith("%"))
+check("General settings tab: parallel, plain scan %, Fastest settings, Run tests - no simplification / arcs options",
+      all(w.isVisible() for w in (dlg.parallel, dlg.scan_pct, dlg.btn_fast, dlg.btn_test))
+      and dlg.scan_pct.suffix().strip().startswith("%")
+      and not any(hasattr(dlg, n) for n in ("chk_ov", "ov_px", "chk_arcs", "curve_type", "curve_val")))
 dlg.tabs.setCurrentIndex(0)
 
 # general settings apply at once to every ST Geometry layer of the project
@@ -104,14 +106,15 @@ ref = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) stcalcext='1'", "
 
 # new layers: fixed options always set, load-time options from the Layers tab
 dlg.chk_2d.setChecked(False)
-dlg.arcs.setCurrentIndex(2)
 u = QgsDataSourceUri(dlg._layer_uri(it))
-check("new layer source: EVW, domains and exact extent always; arcs / 2D as chosen",
+check("new layer source: EVW, domains and exact extent always; 2D as chosen; no arcs",
       u.param("stevw") == "1" and u.param("stdomains") == "1" and u.param("stcalcext") == "1"
-      and u.param("starcs") == "segmentize" and not u.hasParam("stforce2d") and not u.hasParam("stdesc"), u.uri(False))
+      and not u.hasParam("starcs") and not u.hasParam("stforce2d") and not u.hasParam("stdesc"), u.uri(False))
 dlg.chk_2d.setChecked(True)
-dlg.arcs.setCurrentIndex(0)
-check("arcs off -> no starcs in the source", not QgsDataSourceUri(dlg._layer_uri(it)).hasParam("starcs"))
+old = QgsVectorLayer("stcfg='X' table=\"GIS\".\"BLDG\" (SHAPE) starcs='curves' stcurve='ok;-1'", "old", "stgeometry")
+check("layer saved by an older version with arcs: Esri's shape, arcs settings dropped from the source",
+      old.isValid() and not P.QgsWkbTypes.isCurvedType(old.wkbType())
+      and not QgsDataSourceUri(old.dataProvider().dataSourceUri()).hasParam("starcs"), old.dataProvider().dataSourceUri()[-80:])
 nl = dlg._make_layer(it)
 evw = str(getattr(nl.dataProvider(), "_relation", "")).upper().endswith('_EVW"')
 check("layer name: TABLE + ' EVW' exactly when read through the versioned view",
@@ -133,13 +136,10 @@ check("table without a versioned view: plain name, read from the table", nl.isVa
 
 dlg.hide()
 B.set_parallel_degree(1)
-B.set_overview(False)
-B.set_parallel_degree(1)
-B.set_overview(False)
 B.set_scan_percent(40)
 dlg.apply_fastest()
 check("fastest settings: general settings at their fastest values",
-      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.overview_pixels() == 1.0
+      B.parallel_degree() == B.FAST["parallel"]
       and B.scan_percent() == 10 and dlg.scan_pct.value() == 10 and dlg.parallel.value() == B.FAST["parallel"],
       "parallel %d" % B.parallel_degree())
 
@@ -148,36 +148,36 @@ from qgis.core import QgsSettings
 for k, v in (("backend", "qsql"), ("decoder", "server"), ("timing", "1"), ("index_max_rows", "5000"), ("curves", "curves")):
     QgsSettings().setValue("stgeometry/" + k, v)
 check("fixed defaults: driver auto, local decoder, no timing log, whatever an older version saved",
-      B.backend_pref() == "auto" and B.decoder_pref() == "auto" and not B.timing_enabled() and B.index_max_rows() == 0
-      and B.curves_mode() == "off")
+      B.backend_pref() == "auto" and B.decoder_pref() == "auto" and not B.timing_enabled() and B.index_max_rows() == 0)
 dlg.apply_fastest()
-check("'Fastest settings' also removes the settings of older versions",
-      all(QgsSettings().value("stgeometry/" + k) is None for k in ("backend", "decoder", "timing", "index_max_rows", "curves")))
+for k in ("overview", "overview_px", "arcs", "curve_tol"):
+    QgsSettings().setValue("stgeometry/" + k, "1")
+dlg.apply_fastest()
+check("'Fastest settings' also removes the settings of older versions (incl. overview / arcs)",
+      all(QgsSettings().value("stgeometry/" + k) is None for k in ("backend", "decoder", "timing", "index_max_rows", "curves",
+                                                                   "overview", "overview_px", "arcs", "curve_tol")))
 
 # --- any machine: a fresh profile gets the fastest values as defaults
-for k in ("parallel_v12", "overview", "overview_px", "scan_pct", "arcs"):
+for k in ("parallel_v12", "scan_pct"):
     QgsSettings().remove("stgeometry/" + k)
 B._parallel = None
-check("fresh profile: defaults == fastest settings, arcs drawn",
-      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.scan_percent() == 10 and B.arcs_drawn())
+check("fresh profile: defaults == fastest settings",
+      B.parallel_degree() == B.FAST["parallel"] and B.scan_percent() == 10)
 
 # --- any machine: corrupt / odd saved values never break the plugin
-for k, v in (("parallel_v12", "abc"), ("overview", "maybe"), ("overview_px", "x"), ("scan_pct", "lots"), ("arcs", 7),
-             ("curve_tol", "?")):
+for k, v in (("parallel_v12", "abc"), ("scan_pct", "lots")):
     QgsSettings().setValue("stgeometry/" + k, v)
 B._parallel = None
 try:
-    vals = (B.parallel_degree(), B.overview_enabled(), B.overview_pixels(), B.scan_percent(), B.arcs_drawn(),
-            B.curve_tolerance())
-    ok = vals[0] == B.FAST["parallel"] and vals[3] == 10 and vals[2] == 1.0
+    vals = (B.parallel_degree(), B.scan_percent())
+    ok = vals[0] == B.FAST["parallel"] and vals[1] == 10
 except Exception as e:
     ok, vals = False, e
 check("corrupt saved settings: safe fallbacks, no exception", ok, str(vals))
 dlg2 = DL.AddLayerDialog(Iface())
 dlg2.apply_fastest()
 check("corrupt saved settings: 'Fastest settings' repairs them",
-      B.parallel_degree() == B.FAST["parallel"] and B.overview_enabled() and B.scan_percent() == 10)
-QgsSettings().setValue("stgeometry/arcs", "1")
+      B.parallel_degree() == B.FAST["parallel"] and B.scan_percent() == 10)
 
 
 # --- the window opens on the connection used last time

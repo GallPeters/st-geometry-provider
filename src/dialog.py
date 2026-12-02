@@ -192,8 +192,6 @@ class AddLayerDialog(QDialog):
         "chk_2d": "Load without Z / M values: smaller and faster. Fixed for the layer once it is added.",
         "geom_as": "Polygon tables only: load as polygons, as their boundaries (lines) or as one point each "
                    "(inside the polygon). Fixed for the layer once it is added.",
-        "arcs": "True curves (arcs): Off = ArcGIS densified shape (fastest); On = read the arcs, segmented by QGIS "
-                "or by the plugin (tolerance in General settings). Fixed for the layer once it is added.",
         "btn_add": "Add the selected tables to the map, with the options above.",
         "btn_query": "Add the selected table with extra columns from your own SQL (e.g. the total length of all "
                      "roads with the same name). The SQL runs once when the layer loads.",
@@ -201,13 +199,7 @@ class AddLayerDialog(QDialog):
                     "Applies at once to every ST Geometry layer.",
         "scan_pct": "When the map view holds more than this share of a table's rows, the table is scanned instead "
                     "of using the spatial index (10 % is the measured break-even).",
-        "chk_ov": "Map drawing only: features smaller than the given pixel size are drawn as pixel squares, without "
-                  "fetching their geometry. Identify, selection and export stay exact.",
-        "ov_px": "Size in screen pixels below which a feature is drawn as a pixel square (fast overview).",
-        "chk_arcs": "Draw the arcs of layers added with Arcs on. Off = ArcGIS densified shape for every layer.",
-        "curve_type": "How arcs are cut into segments for layers added with 'On (plugin segments)'.",
-        "curve_val": "Segment tolerance: max angle in degrees, or max distance from the arc in metres.",
-        "btn_fast": "Set parallel sessions, plain scan and fast overview to the fastest values (arcs unchanged).",
+        "btn_fast": "Set parallel sessions and plain scan to the fastest values.",
         "btn_test": "Check the table selected in the Layers tab on the database and report any problem. "
                     "Select features on the map first to check where they are drawn.",
         "sch_search": "Filter feature classes, tables and domains by name.",
@@ -220,9 +212,6 @@ class AddLayerDialog(QDialog):
     ITEM_TIPS = {
         "geom_as": ["Load polygons as they are stored.", "Load the polygon boundaries (all rings) as lines.",
                     "Load one point per polygon (centroid, kept inside the polygon)."],
-        "arcs": ["ArcGIS densified shape (fastest).", "Read the arcs; QGIS segments them when drawing.",
-                 "Read the arcs; the plugin segments them (tolerance in General settings)."],
-        "curve_type": ["Max angle between segments, in degrees.", "Max distance between arc and segments, in metres."],
     }
 
     def _set_tooltips(self):
@@ -275,12 +264,6 @@ class AddLayerDialog(QDialog):
             self.geom_as.addItem(t, v)
         grid.addWidget(self._label("Polygons as:", "geom_as"), 1, 0)
         grid.addWidget(self.geom_as, 1, 1)
-        self.arcs = QComboBox()
-        self.arcs.addItem("Off", "off")
-        self.arcs.addItem("On (QGIS segments)", "curves")
-        self.arcs.addItem("On (plugin segments)", "segmentize")
-        grid.addWidget(self._label("Arcs:", "arcs"), 2, 0)
-        grid.addWidget(self.arcs, 2, 1)
         grid.setColumnStretch(1, 1)
         lay.addWidget(box)
         btns = QHBoxLayout()
@@ -315,32 +298,6 @@ class AddLayerDialog(QDialog):
         self.scan_pct.setValue(int(round(B.scan_percent())))
         grid.addWidget(self._label("Plain scan above:", "scan_pct"), 1, 0)
         grid.addWidget(self.scan_pct, 1, 1)
-        self.chk_ov = QCheckBox("Fast overview below")
-        self.chk_ov.setChecked(B.overview_enabled())
-        self.ov_px = QDoubleSpinBox()
-        self.ov_px.setRange(0.5, 10.0)
-        self.ov_px.setSingleStep(0.5)
-        self.ov_px.setDecimals(1)
-        self.ov_px.setSuffix(" px")
-        self.ov_px.setValue(B.overview_pixels())
-        self.ov_px.setEnabled(self.chk_ov.isChecked())
-        grid.addWidget(self.chk_ov, 2, 0)
-        grid.addWidget(self.ov_px, 2, 1)
-        self.chk_arcs = QCheckBox("Draw arcs")
-        self.chk_arcs.setChecked(B.arcs_drawn())
-        grid.addWidget(self.chk_arcs, 3, 0, 1, 3)
-        ctype, cval = B.curve_tolerance()
-        self.curve_type = QComboBox()
-        self.curve_type.addItem("max angle (deg)", "angle")
-        self.curve_type.addItem("max distance (m)", "distance")
-        self.curve_type.setCurrentIndex(0 if ctype == "angle" else 1)
-        self.curve_val = QDoubleSpinBox()
-        self.curve_val.setDecimals(3)
-        self.curve_val.setRange(0.001, 90.0)
-        self.curve_val.setValue(cval)
-        grid.addWidget(self._label("Arc segments:", "curve_type"), 4, 0)
-        grid.addWidget(self.curve_type, 4, 1)
-        grid.addWidget(self.curve_val, 4, 2)
         grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
         lay.addStretch(1)
@@ -352,19 +309,8 @@ class AddLayerDialog(QDialog):
         btns.addStretch(1)
         lay.addLayout(btns)
 
-        def _arcs_ui(*_):
-            self.curve_type.setEnabled(self.chk_arcs.isChecked())
-            self.curve_val.setEnabled(self.chk_arcs.isChecked())
-        _arcs_ui()
         self.parallel.valueChanged.connect(lambda v: (B.set_parallel_degree(v), self._changed()))
         self.scan_pct.valueChanged.connect(lambda v: (B.set_scan_percent(v), self._changed()))
-        self.chk_ov.toggled.connect(lambda on: (B.set_overview(on), self.ov_px.setEnabled(on), self._changed()))
-        self.ov_px.valueChanged.connect(lambda v: (B.set_overview_pixels(v), self._changed()))
-        self.chk_arcs.toggled.connect(lambda on: (B.set_arcs_drawn(on), _arcs_ui(), self._changed()))
-        self.curve_type.currentIndexChanged.connect(
-            lambda *_: (B.set_curve_tolerance(self.curve_type.currentData(), self.curve_val.value()), self._changed()))
-        self.curve_val.valueChanged.connect(
-            lambda v: (B.set_curve_tolerance(self.curve_type.currentData(), v), self._changed()))
         self.btn_fast.clicked.connect(self.apply_fastest)
         self.btn_test.clicked.connect(self.run_tests)
         return w
@@ -652,8 +598,6 @@ class AddLayerDialog(QDialog):
         F = B.FAST
         self.parallel.setValue(F["parallel"])
         self.scan_pct.setValue(int(F["scan_pct"]))
-        self.chk_ov.setChecked(F["overview"])
-        self.ov_px.setValue(F["overview_px"])
         self._changed()
         self.status.setText("Fastest settings applied to every ST Geometry layer.")
 
@@ -730,9 +674,6 @@ class AddLayerDialog(QDialog):
         ga = self.geom_as.currentData()
         if ga:
             u.setParam("stgeomas", ga)
-        arcs = self.arcs.currentData()
-        if arcs and arcs != "off":
-            u.setParam("starcs", arcs)
         return u.uri(False)
 
     @staticmethod
