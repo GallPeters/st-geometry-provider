@@ -161,6 +161,43 @@ check("GROUP BY name: OBJECTID, NAME, TOTAL_H; only names the SQL returned",
       "%s %d" % (gl.fields().names(), len(gf)))
 check("GROUP BY name: count = one COUNT(*) with its WHERE", gl.featureCount() == len(gw) and "t.HEIGHT > 20" in COUNTS[-1]
       and "IN (SELECT q." not in COUNTS[-1], str(gl.featureCount()))
+fld = gl.fields().field("TOTAL_H")
+check("SQL column has a type (numeric, type name NUMBER)", fld.isNumeric() and fld.typeName() == "NUMBER", fld.typeName())
+dp = gl.dataProvider()
+ok = gl.setSubsetString('"TOTAL_H" > 50')
+f50 = sorted(f.id() for f in gl.getFeatures())
+check("layer Filter on a SQL column (TOTAL_H > 50): accepted, only those features, right count",
+      ok and f50 == sorted(k for k, r in gw.items() if r["height"] > 50) and gl.featureCount() == len(f50)
+      and "TOTAL_H" not in dp._read_where(), "%s %d %s" % (ok, len(f50), dp._read_where()))
+ok = gl.setSubsetString('"TOTAL_H" > 50 OR "OBJECTID" < 40')
+fm = sorted(f.id() for f in gl.getFeatures())
+check("layer Filter mixing a SQL column and a table column (OR): tested per feature",
+      ok and fm == sorted(k for k, r in gw.items() if r["height"] > 50 or k < 40) and gl.featureCount() == len(fm),
+      "%s %d" % (ok, len(fm)))
+ok = gl.setSubsetString('"TOTAL_H" >>> 5')
+check("layer Filter with a wrong expression on a SQL column -> refused, previous filter kept",
+      not ok and gl.subsetString() == '"TOTAL_H" > 50 OR "OBJECTID" < 40')
+gl.setSubsetString("")
+check("layer Filter cleared -> all the SQL's features again", gl.featureCount() == len(gw)
+      and len(list(gl.getFeatures())) == len(gw))
+from qgis.core import QgsSimplifyMethod
+rq = QgsFeatureRequest().setSubsetOfAttributes(["TOTAL_H"], gl.fields())
+sm = QgsSimplifyMethod()
+sm.setMethodType(QgsSimplifyMethod.MethodType.OptimizeForRendering if hasattr(QgsSimplifyMethod, "MethodType")
+                 else QgsSimplifyMethod.OptimizeForRendering)
+sm.setTolerance(1e9)                                   # every feature small: merged per cell + style values
+sm.setForceLocalOptimization(False)
+rq.setSimplifyMethod(sm)
+vals = {f["TOTAL_H"] for f in gl.getFeatures(rq)}
+check("data-defined style on a SQL column: its values reach the renderer (also when small features are merged)",
+      vals == {r["height"] for r in gw.values()}, "%d of %d" % (len(vals), len(gw)))
+ex = sorted(f.id() for f in gl.getFeatures(QgsFeatureRequest(QgsExpression('"TOTAL_H" * 2 > 100'))))
+check("expression on a SQL column (select by expression / attribute table filter)",
+      ex == sorted(k for k, r in gw.items() if r["height"] * 2 > 100), str(len(ex)))
+sp = QF.split_filter("(t.HEIGHT BETWEEN 1 AND 9) AND \"TOTAL_H\" > 5 AND (TOTAL_H < 9 OR NAME = 'x AND TOTAL_H')",
+                     ["TOTAL_H"], ["OBJECTID", "NAME", "HEIGHT"])
+check("filter split: table part -> Oracle, SQL-column part -> memory, both -> per feature",
+      sp == ("t.HEIGHT BETWEEN 1 AND 9", '"TOTAL_H" > 5', "TOTAL_H < 9 OR NAME = 'x AND TOTAL_H'"), str(sp))
 hv = QF.analyze("SELECT t.NAME, SUM(t.LEN) S FROM GIS.BLDG t GROUP BY t.NAME HAVING SUM(t.LEN) > 5", "GIS", "BLDG", ["NAME", "LEN"])
 check("HAVING: count not by WHERE alone (exact = False)", hv["exact"] is False)
 

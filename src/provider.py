@@ -25,7 +25,8 @@ import traceback
 from qgis.core import (QgsPointXY, QgsVertexId, QgsVectorDataProvider, QgsDataProvider, QgsAbstractFeatureSource, QgsAbstractFeatureIterator,
                        QgsFeatureIterator, QgsFeatureRequest, QgsFields, QgsField, QgsGeometry,
                        QgsRectangle, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsCsException,
-                       QgsDataSourceUri, QgsWkbTypes, QgsProviderMetadata, QgsProviderRegistry, QgsError)
+                       QgsDataSourceUri, QgsWkbTypes, QgsProviderMetadata, QgsProviderRegistry, QgsError,
+                       QgsExpression, QgsExpressionContext, QgsFeature)
 from qgis.PyQt.QtCore import QDateTime, QDate, QTime, QByteArray
 
 from . import compat as C
@@ -251,7 +252,8 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.qkey = None                              # query layer (fast): kept rows, by key or join columns
         if q is not None and q.mode == "fast":
             names = [c.name for c in p._cols]
-            self.qkey = (not q.join, [names.index(c) for c in q.join], q.data)
+            self.qkey = (not q.join, [names.index(c) for c in q.join], p._q_data())
+        self.qmix = p._sub_mix if q is not None and q.mode == "fast" else ""
         self.parallel = parallel_degree() if getattr(self.backend, "threaded", False) else 1
         self.timing = timing_enabled()
         self.label = p._label
@@ -336,7 +338,13 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
         ftype = req.filterType()
         flags = req.flags()
         nf = s.fields.count()
-        if C.has_flag(flags, C.FLAG_SUBSET) and ftype != C.FILTER_EXPR:
+        self._mix = None
+        if s.qmix:                                       # layer filter on query + table columns: per feature
+            self._mix = QgsExpression(s.qmix)
+            self._mix_ctx = QgsExpressionContext()
+            self._mix_ctx.setFields(s.fields)
+            self._mix.prepare(self._mix_ctx)
+        if C.has_flag(flags, C.FLAG_SUBSET) and ftype != C.FILTER_EXPR and self._mix is None:
             idx = sorted(i for i in set(req.subsetOfAttributes()) if 0 <= i < nf)
         else:
             idx = list(range(nf))
@@ -402,7 +410,7 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
             sm = req.simplifyMethod()
             if (self._want_geom and not self._exact and self._dist_geom is None
                     and C.SIMPLIFY_NONE is not None and sm.methodType() != C.SIMPLIFY_NONE
-                    and not sm.forceLocalOptimization()
+                    and not sm.forceLocalOptimization() and self._mix is None
                     and sm.tolerance() > 0 and ftype in (C.FILTER_NONE, C.FILTER_EXPR)
                     and not (fe is not None and fe.needsGeometry())):
                 # QGIS tolerance = simplification threshold (px) x map units per pixel
@@ -823,6 +831,8 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                     cx = row[-2]
                     if cx is not None:
                         key = (cx, row[-1]) + row[1:self._na1]
+                        if qk is not None:                     # query columns are style values too
+                            key += qv
                         if key in self._seen:
                             continue                           # same cell + same style values: drawn already
                         self._seen.add(key)
@@ -884,6 +894,10 @@ class StFeatureIterator(QgsAbstractFeatureIterator):
                         self.geometryToDestinationCrs(f, self._transform)
                 else:
                     f.clearGeometry()
+                if self._mix is not None:
+                    self._mix_ctx.setFeature(f)
+                    if not self._mix.evaluate(self._mix_ctx):
+                        continue
                 f.setValid(True)
                 if timing:
                     self._n += 1
@@ -1032,6 +1046,8 @@ class StGeometryProvider(QgsVectorDataProvider):
         self._extent = QgsRectangle()
         self._count = None
         self._subset = ""
+        self._sub_sql, self._sub_q, self._sub_mix = "", "", ""   # query layer: the filter split (see _split_subset)
+        self._qview = None
         self._key = ""
         self._key_index = -1
         self._geom = ""
@@ -1207,7 +1223,8 @@ class StGeometryProvider(QgsVectorDataProvider):
             if self._q is not None and self._q.mode == "fast":
                 self._qfields = self._q.fields
                 for f in self._qfields:
-                    self._fields.append(QgsField(f.name, C.make_field_type(f.kind), "query"))
+                    self._fields.append(QgsField(f.name, C.make_field_type(f.kind), QF.type_name(f.kind), 0, 0,
+                                                 "query column"))
                 self._desc = list(self._desc) + self._qfields
             if u.hasParam("stkeys"):
                 try:
@@ -1348,6 +1365,10 @@ class StGeometryProvider(QgsVectorDataProvider):
 
             # ---- subset
             self._subset = (u.sql() or "").strip()
+            try:
+                self._split_subset()
+            except Exception as e:
+                C.log("%s: invalid filter '%s': %s" % (self._label, self._subset, e), "warning")
         finally:
             conn.close()
 
@@ -1406,7 +1427,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                         self._crs = crs
                 self._fields = QgsFields()
                 for n, k in zip(q.names, q.kinds):
-                    self._fields.append(QgsField(n, C.make_field_type(k), "query"))
+                    self._fields.append(QgsField(n, C.make_field_type(k), QF.type_name(k), 0, 0, "query column"))
                 self._cols, self._desc, self._qfields, self._dom_info = [], [], [], []
                 self._key_index = -1
                 self._ext_refresh = None
@@ -1804,10 +1825,57 @@ class StGeometryProvider(QgsVectorDataProvider):
             return QgsFeatureIterator()
         return StFeatureSource(self).getFeatures(request)
 
-    def _read_where(self):
-        """Filter of every read: the layer's subset + a query layer's simple WHERE."""
+    def _split_subset(self):
+        """Query layer (fast): the layer filter may use the SQL's columns, which the table does not have. Its
+        AND-parts on table columns go to Oracle; parts on query columns only filter the SQL's rows in memory
+        (once); parts on both are tested on each feature."""
+        self._qview = None
         q = self._q
-        parts = [w for w in (self._subset, q.where if q is not None and q.mode == "fast" else "") if w]
+        if q is not None and q.mode == "fast" and self._subset and self._qfields:
+            self._sub_sql, self._sub_q, self._sub_mix = QF.split_filter(
+                self._subset, [f.name for f in self._qfields], [c.name for c in self._cols])
+        else:
+            self._sub_sql, self._sub_q, self._sub_mix = self._subset, "", ""
+        for t in (self._sub_q, self._sub_mix):
+            if t:
+                e = QgsExpression(t)
+                if e.hasParserError():
+                    raise ValueError(e.parserErrorString())
+
+    def _q_data(self):
+        """Kept rows of the SQL that pass the filter's part on query columns."""
+        q = self._q
+        if not self._sub_q:
+            return q.data
+        v = self._qview
+        if v is not None:
+            return v
+        flds = QgsFields()
+        for f in self._qfields:
+            flds.append(QgsField(f.name, C.make_field_type(f.kind)))
+        e = QgsExpression(self._sub_q)
+        ctx = QgsExpressionContext()
+        ctx.setFields(flds)
+        e.prepare(ctx)
+        ft = QgsFeature(flds)
+        memo, out = {}, {}
+        for k, row in q.data.items():
+            ok = memo.get(row)
+            if ok is None:                                  # same values (e.g. a total per name): tested once
+                ft.setAttributes(list(row))
+                ctx.setFeature(ft)
+                ok = memo[row] = bool(e.evaluate(ctx))
+                if e.hasEvalError():
+                    raise ValueError(e.evalErrorString())
+            if ok:
+                out[k] = row
+        self._qview = out
+        return out
+
+    def _read_where(self):
+        """Filter of every read: the layer's subset (its Oracle part) + a query layer's simple WHERE."""
+        q = self._q
+        parts = [w for w in (self._sub_sql, q.where if q is not None and q.mode == "fast" else "") if w]
         return " AND ".join("(%s)" % w for w in parts) if len(parts) > 1 else (parts[0] if parts else "")
 
     def _where(self):
@@ -1820,6 +1888,8 @@ class StGeometryProvider(QgsVectorDataProvider):
         q = self._q
         if q is not None and q.mode == "result":
             return len(self._rfeats)
+        if self._count is None and q is not None and (self._sub_q or self._sub_mix):
+            self._count = self._count_read()                   # filter on query columns: count what passes
         if self._count is None:
             conn = None
             try:
@@ -1841,17 +1911,20 @@ class StGeometryProvider(QgsVectorDataProvider):
             except Exception as e:
                 if q is not None:                              # query layer: count what it reads
                     C.log("%s: feature count by Oracle failed (%s) - counted while reading" % (self._label, e), "info")
-                    n = 0
-                    for _f in self.getFeatures(QgsFeatureRequest().setFlags(C.FLAG_NO_GEOMETRY).setSubsetOfAttributes([])):
-                        n += 1
-                    self._count = n
-                    return n
+                    self._count = self._count_read()
+                    return self._count
                 C.log("%s: feature count failed: %s" % (self._label, e), "warning")
                 return -1
             finally:
                 if conn is not None:
                     conn.close()
         return self._count
+
+    def _count_read(self):
+        n = 0
+        for _f in self.getFeatures(QgsFeatureRequest().setFlags(C.FLAG_NO_GEOMETRY).setSubsetOfAttributes([])):
+            n += 1
+        return n
 
     def reloadData(self):  # noqa: N802
         """Layer > Reload: QGIS's reloadData() does not reach a Python reloadProviderData() - do it here."""
@@ -1873,6 +1946,7 @@ class StGeometryProvider(QgsVectorDataProvider):
             try:
                 conn = self._backend.acquire()
                 QF.fetch_fast(conn, self._q)
+                self._qview = None
             except Exception as e:
                 C.log("%s: query layer reload failed: %s" % (self._label, e), "warning")
             finally:
@@ -1901,18 +1975,27 @@ class StGeometryProvider(QgsVectorDataProvider):
             u.setSql(subset)
             self.setDataSourceUri(u.uri(False))
             return True
-        if subset:
-            conn = None
-            try:
+        old = self._subset
+        conn = None
+        try:
+            self._subset = subset
+            self._split_subset()                             # query layer: parts on its columns
+            if self._sub_q:
+                self._q_data()
+            if self._sub_sql:
                 conn = self._backend.acquire()
-                conn.fetchone("SELECT 1 FROM %s t WHERE (%s) AND ROWNUM = 1" % (self._relation, subset))
-            except Exception as e:
-                C.log("%s: invalid filter '%s': %s" % (self._label, subset, e), "warning")
-                return False
-            finally:
-                if conn is not None:
-                    conn.close()
-        self._subset = subset
+                conn.fetchone("SELECT 1 FROM %s t WHERE (%s) AND ROWNUM = 1" % (self._relation, self._sub_sql))
+        except Exception as e:
+            C.log("%s: invalid filter '%s': %s" % (self._label, subset, e), "warning")
+            self._subset = old
+            try:
+                self._split_subset()
+            except Exception:
+                self._sub_sql, self._sub_q, self._sub_mix = old, "", ""
+            return False
+        finally:
+            if conn is not None:
+                conn.close()
         self._count = None
         u = QgsDataSourceUri(self.dataSourceUri())
         u.setSql(subset)

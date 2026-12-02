@@ -83,6 +83,11 @@ def _kind(vals):
     return k or "string"
 
 
+def type_name(kind):
+    return {"int": "NUMBER", "int64": "NUMBER", "double": "NUMBER", "date": "DATE",
+            "datetime": "TIMESTAMP"}.get(kind, "VARCHAR2")
+
+
 def _norm(v, kind):
     if v is None:
         return None
@@ -468,6 +473,65 @@ def fetch_result(conn, q, subset="", wkb_to_geometry=None):
         out.append([int(ids[i]) if ids else i + 1, attrs, g])
     q.srid = srid
     return out
+
+
+# ------------------------------------------------------------------ layer filter of a query layer
+_AND = re.compile(r"\bAND\b", re.I)
+_BETWEEN = re.compile(r"\bBETWEEN\b", re.I)
+_STR = re.compile(r"'(?:[^']|'')*'")
+_IDENT = re.compile(r'"([^"]+)"|([A-Za-z_][\w$#]*)')
+
+
+def _unwrap(p):
+    """(a OR b) -> a OR b when the parentheses enclose the whole text."""
+    while p.startswith("(") and p.endswith(")"):
+        m = _mask(p)
+        if m.find(")") != len(p) - 1:
+            break
+        p = p[1:-1].strip()
+    return p
+
+
+def conjuncts(text):
+    """The parts of a filter joined by AND at its top level (BETWEEN x AND y kept whole)."""
+    text = _unwrap(_strip_comments(text or "").strip())
+    m = _mask(text)
+    parts, start = [], 0
+    for a in _AND.finditer(m):
+        piece = m[start:a.start()]
+        if len(_BETWEEN.findall(piece)) > len(_AND.findall(piece)):
+            continue                                       # the AND of a BETWEEN
+        parts.append(text[start:a.start()].strip())
+        start = a.end()
+    parts.append(text[start:].strip())
+    return [_unwrap(x) for x in parts if x]
+
+
+def refs(text):
+    """Upper-case names (quoted or not) written in a filter, outside strings."""
+    return {(a or b).upper() for a, b in _IDENT.findall(_STR.sub("''", text))}
+
+
+def _and(parts):
+    return " AND ".join("(%s)" % x for x in parts) if len(parts) > 1 else (parts[0] if parts else "")
+
+
+def split_filter(text, qnames, colnames):
+    """Layer filter of a query layer -> (Oracle part, part on query columns only, part on both).
+    The table has no query columns: the second part is applied to the SQL's rows in memory, the third to each
+    feature read."""
+    qs = {n.upper() for n in qnames}
+    cs = {c.upper() for c in colnames}
+    sql, qonly, mixed = [], [], []
+    for x in conjuncts(text):
+        r = refs(x)
+        if not r & qs:
+            sql.append(x)
+        elif r & cs:
+            mixed.append(x)
+        else:
+            qonly.append(x)
+    return _and(sql), _and(qonly), _and(mixed)
 
 
 def refresh_values(fields, data, limit=10000):
