@@ -3,7 +3,7 @@
 ## 1.9
 
 - **Change source, PostgreSQL -> ST Geometry: domain / subtype descriptions and versioned views.** Moved layers now get the same fixed options as layers added from the dialog (read through `<TABLE>_EVW` when there is one, domain / subtype descriptions). **Repair of layers moved by 1.8:** choose the same connection in From and To, *Check*, *Change*, save the project.
-- **PostgreSQL SQL layers move to ST Geometry**: QGIS DB Manager's wrapper (`SELECT row_number() over () AS _uid_,* FROM (...) AS _subq_1_`) is removed, `AS` before table aliases dropped (Oracle refuses it), tables without owner get the target owner, `ST_Length(geom)` without alias -> `sde.st_length(SHAPE)`, `true` / `false` -> 1 / 0, `now()` -> `SYSDATE`, `row_number() over ()` -> `over (ORDER BY NULL)`, the PostgreSQL key column (`gid`, `id`, ...) -> Esri's row id; the owner of a DB Manager layer is listed for renaming.
+- **PostgreSQL SQL layers move to ST Geometry**: QGIS DB Manager's wrapper (`SELECT row_number() over () AS _uid_,* FROM (...) AS _subq_1_`) is removed, `AS` before table aliases dropped (Oracle refuses it), tables without owner get the target owner, `ST_Length(geom)` without alias -> `sde.st_length(SHAPE)`, `true` / `false` -> 1 / 0, `now()` -> `SYSDATE`, `row_number() over ()` -> `over (ORDER BY NULL)`, the PostgreSQL key column (`gid`, `id`, ...) -> Esri's row id; the owner of a DB Manager layer is listed for renaming. The owner is never added inside functions (`EXTRACT(YEAR FROM d)`, `TRIM(... FROM x)`); a bare `ON true` / `WHERE false` becomes `1 = 1` / `1 = 0`.
 - **Scheme tab**: rows a little higher - capitals and accents no longer cropped.
 
 ## 1.8

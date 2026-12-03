@@ -73,6 +73,11 @@ check("Oracle -> PostgreSQL: SHAPE.len -> ST_Length(geom), = 1 / = 0 predicates,
 check("... and back to Oracle gives the same SQL (NVL now COALESCE, also valid in Oracle)",
       SC.pg_to_ora(p, "geom", "SHAPE") == o.replace("NVL(", "COALESCE(").replace("= 0", "= 1").replace(
           "AND sde.st_touches", "AND NOT sde.st_touches"), SC.pg_to_ora(p, "geom", "SHAPE"))
+e = SC.pg_to_ora("select extract(year from created) y, trim(both ' ' from name) n from roads r join sites s on true "
+                 "where active = true and gid in (select gid from roads2)", "geom", "SHAPE", owner="GIS")
+check("PG -> Oracle: owner added to tables only (not EXTRACT / TRIM ... FROM), ON true -> 1 = 1, = true -> = 1",
+      e == "select extract(year from created) y, trim(both ' ' from name) n from GIS.roads r join GIS.sites s on 1 = 1 "
+           "where active = 1 and gid in (select gid from GIS.roads2)", e)
 bad = []
 for sql, f in (("SELECT ROWNUM FROM x", SC.ora_to_pg), ("SELECT DECODE(a, 1, 2) FROM x", SC.ora_to_pg),
                ("select x::int from y", SC.pg_to_ora), ("select 1 from y where a ilike 'b'", SC.pg_to_ora)):

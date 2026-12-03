@@ -214,9 +214,24 @@ _KW = {"SELECT", "LATERAL", "ONLY", "UNNEST", "VALUES", "WITH"}
 
 def qualify(sql, owner):
     """Tables written without owner after FROM / JOIN -> owner.table (Oracle would look in the login schema)."""
+    m = _code_mask(sql)
+
+    def in_function(pos):
+        """FROM inside a function call (EXTRACT(YEAR FROM d), TRIM(... FROM x), SUBSTRING(x FROM 1)), not in a
+        sub-query or at the top level."""
+        depth = 0
+        for k in range(pos - 1, -1, -1):
+            if m[k] == ")":
+                depth += 1
+            elif m[k] == "(":
+                if depth == 0:
+                    return not re.match(r"\(\s*(SELECT|WITH)\b", m[k:], re.I)
+                depth -= 1
+        return False
+
     def rep(x, t):
         name = x.group(2)
-        if name.upper() in _KW:
+        if name.upper() in _KW or in_function(x.start()):
             return t
         return "%s%s.%s" % (t[:x.start(2) - x.start()], owner, t[x.start(2) - x.start():])
     return _sub(sql, r'\b(FROM|JOIN)\s+([A-Za-z_][\w$#]*)\b(?!\s*[.(])', rep)
@@ -251,6 +266,9 @@ def pg_to_ora(sql, pg_geom="geom", ora_geom="SHAPE", pg_key=None, ora_key=None, 
     sql = _drop_alias_as(sql)
     sql = _sub(sql, r"\b(row_number|rank|dense_rank)\s*\(\s*\)\s*over\s*\(\s*\)", r"\1() OVER (ORDER BY NULL)")
     sql = _sub(sql, r"\bnow\s*\(\s*\)|\bCURRENT_TIMESTAMP\b", "SYSDATE")
+    # a bare true / false condition (ON true, WHERE false) -> 1 = 1 / 1 = 0; compared (= true) -> 1 / 0
+    sql = _sub(sql, r"\b(ON|WHERE|AND|OR|NOT|WHEN|HAVING)\s+(true|false)\b(?!\s*(?:=|<>|!=))",
+               lambda x, t: "%s 1 = %s" % (t[:x.end(1) - x.start()], "1" if x.group(2).lower() == "true" else "0"))
     sql = _sub(sql, r"(?<![\w.])true\b", "1")
     sql = _sub(sql, r"(?<![\w.])false\b", "0")
     if owner:
