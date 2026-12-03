@@ -212,9 +212,11 @@ class AddLayerDialog(QDialog):
         "btn_fast": "Set parallel sessions and plain scan back to their defaults (the fastest values).",
         "btn_test": "Check the table selected in the Layers tab on the database and report any problem. "
                     "Select features on the map first to check where they are drawn.",
-        "cs_from": "Connection the project's ST Geometry layers use now (number of layers).",
-        "cs_to": "Connection to move all those layers to.",
-        "cs_owners": "Owner (schema) of the layers -> owner on the new connection. Change a name when it differs.",
+        "cs_from": "Connection the project's ST Geometry / PostgreSQL layers use now (number of layers).",
+        "cs_to": "Connection to move those layers to: ST Geometry (connections.json, Oracle) or PostgreSQL "
+                 "(saved connections, pg_service.conf services).",
+        "cs_owners": "Owner (schema) of the layers -> owner on the new connection. Change a name when it differs. "
+                     "Between Oracle and PostgreSQL the case is converted (gis <-> GIS), tables too.",
         "btn_cs_check": "Check on the new connection that every layer will work. Nothing is changed.",
         "btn_cs_apply": "Move the layers that passed the check. Name, style, labels, filter and query are kept.",
         "btn_cs_undo": "Put the layers back on their previous connection.",
@@ -350,7 +352,7 @@ class AddLayerDialog(QDialog):
         self._cs_checked = None
         self._cs_undo = []
         self.cs_from.currentIndexChanged.connect(self._cs_from_changed)
-        self.cs_to.currentIndexChanged.connect(self._cs_invalidate)
+        self.cs_to.currentIndexChanged.connect(self._cs_to_changed)
         self.cs_owners.itemChanged.connect(self._cs_invalidate)
         self.cs_result.itemChanged.connect(self._cs_tick_changed)        # a layer ticked / unticked
         self.btn_cs_check.clicked.connect(self.cs_check)
@@ -372,6 +374,10 @@ class AddLayerDialog(QDialog):
             self.cs_to.addItem(CS.label(("cfg", n)), ("cfg", n))
         for n in B.oracle_connection_names():
             self.cs_to.addItem(n, ("qgis", n))
+        for n in CS.pg_connection_names():
+            self.cs_to.addItem(CS.label(("pg", n)), ("pg", n))
+        for n in CS.pg_service_names():
+            self.cs_to.addItem(CS.label(("pgsvc", n)), ("pgsvc", n))
         for cb, cur in ((self.cs_from, cur_from), (self.cs_to, cur_to)):
             i = self.cs_find(cb, cur)
             if i >= 0:
@@ -406,7 +412,8 @@ class AddLayerDialog(QDialog):
             a = QTableWidgetItem(o)
             a.setFlags(a.flags() & ~C.qenum(Qt, "ItemFlag", "ItemIsEditable"))
             self.cs_owners.setItem(r, 0, a)
-            self.cs_owners.setItem(r, 1, QTableWidgetItem(o))
+            self.cs_owners.setItem(r, 1, QTableWidgetItem(CS.default_owner(o, self._cs_conn(self.cs_from),
+                                                                           self._cs_conn(self.cs_to))))
         self.cs_owners.blockSignals(False)
         self._cs_invalidate()
         self.cs_result.blockSignals(True)
@@ -414,7 +421,7 @@ class AddLayerDialog(QDialog):
         checkable = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable")
         for l in self._cs_layers():                        # every layer of the connection, ticked
             u = QgsDataSourceUri(l.source())
-            it = QTreeWidgetItem(self.cs_result, ["", l.name(), "%s.%s" % (u.schema(), u.table()), ""])
+            it = QTreeWidgetItem(self.cs_result, ["", l.name(), self._cs_table(u), ""])
             it.setFlags(it.flags() | checkable)
             it.setCheckState(0, C.qenum(Qt, "CheckState", "Checked"))
             it.setData(0, self._CS_ROLE, l.id())
@@ -422,6 +429,29 @@ class AddLayerDialog(QDialog):
         for i in range(4):
             self.cs_result.resizeColumnToContents(i)
         self._cs_all_text()
+
+    @staticmethod
+    def _cs_conn(cb):
+        d = cb.currentData()
+        return tuple(d) if d else None
+
+    @staticmethod
+    def _cs_table(u):
+        if u.table().startswith("(") or (u.hasParam("stquery") and u.param("stquery")):
+            return "%s.%s (query)" % (u.schema(), u.table()) if u.schema() else "(query)"
+        return "%s.%s" % (u.schema(), u.table())
+
+    def _cs_to_changed(self, *_):
+        """New owner names that were not typed in follow the target's case (Oracle GIS <-> PostgreSQL gis)."""
+        from . import changesource as CS
+        f, t = self._cs_conn(self.cs_from), self._cs_conn(self.cs_to)
+        self.cs_owners.blockSignals(True)
+        for r in range(self.cs_owners.rowCount()):
+            a, b = self.cs_owners.item(r, 0), self.cs_owners.item(r, 1)
+            if a is not None and b is not None and b.text().upper() == a.text().upper():
+                b.setText(CS.default_owner(a.text(), f, t))
+        self.cs_owners.blockSignals(False)
+        self._cs_invalidate()
 
     def _cs_tick_changed(self, *_):
         self._cs_invalidate()
@@ -478,7 +508,7 @@ class AddLayerDialog(QDialog):
             if it is None:
                 it = QTreeWidgetItem(self.cs_result, ["", l.name(), "", ""])
                 it.setData(0, self._CS_ROLE, l.id())
-            it.setText(2, "%s.%s" % (u.schema(), u.table()))
+            it.setText(2, self._cs_table(u))
             it.setText(3, status + (": " + reason if reason else ""))
         self.cs_result.blockSignals(False)
         for i in range(4):
@@ -499,7 +529,7 @@ class AddLayerDialog(QDialog):
             return None
         try:
             with _Busy():
-                res = CS.check(layers, to, self._cs_mapping())
+                res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from))
         except Exception as e:
             self.status.setText("Check failed: %s" % str(e).splitlines()[0][:200])
             return None
