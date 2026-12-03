@@ -126,19 +126,26 @@ def _pg_table_info(to, schema, table):
 
 
 # ------------------------------------------------------------------ layers and connections
-def conn_of(source, provider=PROVIDER_KEY):
+def _saved_pg():
+    out = []
+    for n in pg_connection_names():
+        try:
+            c = pg_conn_uri(("pg", n))
+        except Exception:
+            continue
+        out.append((n, (c.host(), c.port() or "5432", c.database())))
+    return out
+
+
+def conn_of(source, provider=PROVIDER_KEY, saved=None):
     """(kind, name) of a layer source: ('cfg', name) connections.json, ('qgis', name) QGIS Oracle connection,
     ('uri', ...) written in the source; PostgreSQL: ('pg', saved connection), ('pgsvc', service), ('pguri', ...)."""
     u = QgsDataSourceUri(source)
     if provider == PG_KEY:
         if u.service():
             return "pgsvc", u.service()
-        for n in pg_connection_names():
-            try:
-                c = pg_conn_uri(("pg", n))
-            except Exception:
-                continue
-            if (c.host(), c.port() or "5432", c.database()) == (u.host(), u.port() or "5432", u.database()):
+        for n, hpd in (saved if saved is not None else _saved_pg()):
+            if hpd == (u.host(), u.port() or "5432", u.database()):
                 return "pg", n
         return "pguri", "%s/%s %s" % (u.host(), u.database(), u.username())
     if u.hasParam("stcfg") and u.param("stcfg"):
@@ -175,13 +182,25 @@ def movable_layers():
 def connections_in_project():
     """{conn: [layers]} of the project's ST Geometry and PostgreSQL layers."""
     out = {}
-    for l in movable_layers():
-        out.setdefault(conn_of(l.source(), _provider(l)), []).append(l)
+    layers = movable_layers()
+    saved = _saved_pg() if any(_provider(l) == PG_KEY for l in layers) else []
+    for l in layers:
+        out.setdefault(conn_of(l.source(), _provider(l), saved), []).append(l)
     return out
 
 
 def owners(layers):
-    return sorted({QgsDataSourceUri(l.source()).schema().strip('"') for l in layers} - {""})
+    """Owners (schemas) of the layers, also the one after FROM in PostgreSQL SQL layers / query layers."""
+    out = set()
+    for l in layers:
+        u = QgsDataSourceUri(l.source())
+        out.add(u.schema().strip('"'))
+        sql = u.table()[1:-1] if u.table().startswith("(") else (
+            QF.decode(u.param("stquery")) if u.hasParam("stquery") and u.param("stquery") else "")
+        rel = SC.first_relation(sql) if sql else None
+        if rel:
+            out.add(rel[0].strip('"'))
+    return sorted(out - {""})
 
 
 def default_owner(owner, from_conn, to_conn):

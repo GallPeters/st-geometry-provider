@@ -170,8 +170,15 @@ dp = gl.dataProvider()
 ok = gl.setSubsetString('"TOTAL_H" > 25')
 f50 = sorted(f.id() for f in gl.getFeatures())
 check("layer Filter on a SQL column (TOTAL_H > 25): accepted, only those features, right count",
-      ok and f50 == sorted(k for k, r in gw.items() if r["height"] > 25) and gl.featureCount() == len(f50)
+      ok and f50 == sorted(k for k, r in gw.items() if r["height"] > 25)
       and "TOTAL_H" not in dp._read_where(), "%s %d %s" % (ok, len(f50), dp._read_where()))
+nc = len(COUNTS)
+gl.dataProvider()._count = None
+gl.featureCount()
+cn = COUNTS[-1] if COUNTS else ""
+check("count with a Filter on a SQL column: one Oracle COUNT(*) (both parts of the versioned view) with the passing names",
+      len(COUNTS) == nc + 1 and cn.count('t."NAME" IN (') == 2 and len(re.findall(r"'bldg \d+'", cn)) == 2 * len(f50),
+      "%d names" % len(re.findall(r"'bldg \d+'", cn)))
 ok = gl.setSubsetString('"TOTAL_H" > 28 OR "OBJECTID" < 40')
 fm = sorted(f.id() for f in gl.getFeatures())
 check("layer Filter mixing a SQL column and a table column (OR): tested per feature",

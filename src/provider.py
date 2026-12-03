@@ -252,7 +252,12 @@ class StFeatureSource(QgsAbstractFeatureSource):
         self.qkey = None                              # query layer (fast): kept rows, by key or join columns
         if q is not None and q.mode == "fast":
             names = [c.name for c in p._cols]
-            self.qkey = (not q.join, [names.index(c) for c in q.join], p._q_data())
+            try:
+                data = p._q_data()
+            except Exception as e:
+                C.log("%s: filter on query columns not applied: %s" % (p._label, e), "warning")
+                data = q.data
+            self.qkey = (not q.join, [names.index(c) for c in q.join], data)
         self.qmix = p._sub_mix if q is not None and q.mode == "fast" else ""
         self.qflds = QgsFields()                     # the SQL's columns, in the order of the kept values
         self.qup = set()
@@ -1458,6 +1463,7 @@ class StGeometryProvider(QgsVectorDataProvider):
                 self._split_subset()
             except Exception as e:
                 C.log("%s: invalid filter '%s': %s" % (self._label, self._subset, e), "warning")
+                self._sub_sql, self._sub_q, self._sub_mix = self._subset, "", ""
         finally:
             conn.close()
 
@@ -1977,8 +1983,13 @@ class StGeometryProvider(QgsVectorDataProvider):
         q = self._q
         if q is not None and q.mode == "result":
             return len(self._rfeats)
+        qin = None
         if self._count is None and q is not None and (self._sub_q or self._sub_mix):
-            self._count = self._count_read()                   # filter on query columns: count what passes
+            qin = None if self._sub_mix else self._qin_cond()
+            if qin is None:
+                self._count = self._count_read()               # filter on query columns: count what passes
+            elif qin == "":
+                self._count = 0
         if self._count is None:
             conn = None
             try:
@@ -1986,7 +1997,9 @@ class StGeometryProvider(QgsVectorDataProvider):
                 # query layer: counted by Oracle - COUNT(*) with its WHERE when that is exact, else with the
                 # SQL as a sub-query (no rows sent either way)
                 w = self._read_where()
-                if q is not None and not q.exact:
+                if qin:                                        # the SQL's rows that pass the filter, by key / name
+                    w = ("(%s) AND %s" % (w, qin)) if w else qin
+                elif q is not None and not q.exact:
                     w = ("(%s) AND %s" % (w, q.count_cond)) if w else q.count_cond
                 if self._changed_sql:
                     sub = (" AND (%s)" % w) if w else ""
@@ -2008,6 +2021,30 @@ class StGeometryProvider(QgsVectorDataProvider):
                 if conn is not None:
                     conn.close()
         return self._count
+
+    def _qin_cond(self):
+        """Condition 'key / join column IN (...)' for the kept rows that pass the filter's part on query
+        columns: '' none pass, None too many (> 5000) or not expressible."""
+        q = self._q
+        try:
+            data = self._q_data()
+        except Exception:
+            return None
+        if not data:
+            return ""
+        if len(data) > 5000:
+            return None
+        if not q.join:
+            col, lits = "t." + qi(self._key), sorted(str(int(k)) for k in data)
+        elif len(q.join) == 1:
+            c = next((c for c in self._cols if c.name == q.join[0]), None)
+            lits = StFeatureIterator._literals(c, [k[0] for k in data]) if c is not None else None
+            if not lits:
+                return None
+            col = c.sql
+        else:
+            return None
+        return "(" + " OR ".join("%s IN (%s)" % (col, ",".join(lits[i:i + 1000])) for i in range(0, len(lits), 1000)) + ")"
 
     def _count_read(self):
         n = 0

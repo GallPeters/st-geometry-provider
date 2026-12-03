@@ -90,6 +90,7 @@ check("owner names follow the target's case by default (a -> A, GIS -> gis), sam
       and CS.default_owner("GIS", ("cfg", "DEV"), ("pgsvc", "gis_svc")) == "gis"
       and CS.default_owner("GIS", ("cfg", "DEV"), ("cfg", "PROD")) == "GIS")
 
+check("owners: also the one written after FROM in a SQL layer", CS.owners([lps]) == ["a"], str(CS.owners([lps])))
 # ---- PostgreSQL -> ST Geometry
 r = CS.check([lp, lps], ("cfg", "DEV"), {"a": "GIS"}, ("pg", "PGPROD"))
 by = {x[0].id(): x for x in r}
