@@ -111,8 +111,8 @@ check("'Polygons as' shown only when a selected table can hold polygons (point t
 dlg.tree.takeTopLevelItem(dlg.tree.indexOfTopLevelItem(pt))
 dlg.tree.takeTopLevelItem(dlg.tree.indexOfTopLevelItem(pg))
 it.setSelected(True)
-check("Scheme tab: compact cells (row height = text height + 4 px, no padding)",
-      dlg.sch_grid.verticalHeader().defaultSectionSize() <= dlg.sch_grid.fontMetrics().height() + 4
+check("Scheme tab: rows high enough for capitals (text height + 10 px), small side padding",
+      dlg.sch_grid.verticalHeader().defaultSectionSize() == dlg.sch_grid.fontMetrics().height() + 10
       and "padding: 0px 3px" in dlg.dom_grid.styleSheet())
 
 # general settings apply at once to every ST Geometry layer of the project

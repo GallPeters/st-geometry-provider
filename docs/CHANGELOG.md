@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9
+
+- **Change source, PostgreSQL -> ST Geometry: domain / subtype descriptions and versioned views.** Moved layers now get the same fixed options as layers added from the dialog (read through `<TABLE>_EVW` when there is one, domain / subtype descriptions). **Repair of layers moved by 1.8:** choose the same connection in From and To, *Check*, *Change*, save the project.
+- **PostgreSQL SQL layers move to ST Geometry**: QGIS DB Manager's wrapper (`SELECT row_number() over () AS _uid_,* FROM (...) AS _subq_1_`) is removed, `AS` before table aliases dropped (Oracle refuses it), tables without owner get the target owner, `ST_Length(geom)` without alias -> `sde.st_length(SHAPE)`, `true` / `false` -> 1 / 0, `now()` -> `SYSDATE`, `row_number() over ()` -> `over (ORDER BY NULL)`, the PostgreSQL key column (`gid`, `id`, ...) -> Esri's row id; the owner of a DB Manager layer is listed for renaming.
+- **Scheme tab**: rows a little higher - capitals and accents no longer cropped.
+
 ## 1.8
 
 - **Query layer columns usable everywhere.** The SQL's own columns (e.g. `TOTAL_LEN`) are typed (`NUMBER`, `VARCHAR2`, `DATE`, `TIMESTAMP`) and work in the **layer Filter** (parts on SQL columns filter the SQL's rows in memory, parts on table columns go to Oracle, a part mixing both is tested per feature; the feature count stays an Oracle `COUNT(*)`), expressions, Identify, labels and **data-defined properties** (also when small features are merged by provider-side simplification).

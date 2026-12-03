@@ -33,6 +33,23 @@ PG_KINDS = ("pg", "pgsvc", "pguri")
 # measured on the old database: recomputed on the new one
 _MEASURED = ("stdec", "stext", "strows", "stkeys", "stcrs", "stcurve")
 OK, WARN, FAIL = "OK", "WARNING", "FAILED"
+# options every ST Geometry layer gets from the Add dialog: read through the versioned view (DEFAULT) when
+# there is one, domain / subtype descriptions
+FIXED = ("stevw", "stdomains")
+
+
+def _set_fixed(u):
+    for p in FIXED:
+        u.removeParam(p)
+        u.setParam(p, "1")
+
+
+def needs_fixed(layer):
+    """An ST Geometry layer without the fixed options (moved by 1.8 from PostgreSQL, or older)."""
+    if _provider(layer) != PROVIDER_KEY:
+        return False
+    u = QgsDataSourceUri(layer.source())
+    return any(not (u.hasParam(p) and u.param(p) == "1") for p in FIXED)
 
 
 def is_pg(conn):
@@ -195,7 +212,7 @@ def owners(layers):
     for l in layers:
         u = QgsDataSourceUri(l.source())
         out.add(u.schema().strip('"'))
-        sql = u.table()[1:-1] if u.table().startswith("(") else (
+        sql = SC.unwrap_dbmanager(u.table()[1:-1]) if u.table().startswith("(") else (
             QF.decode(u.param("stquery")) if u.hasParam("stquery") and u.param("stquery") else "")
         rel = SC.first_relation(sql) if sql else None
         if rel:
@@ -258,6 +275,9 @@ def _full_mapping(layers, mapping, from_conn, to_conn):
     for o in owners(layers):
         new = mapping.get(o) or default_owner(o, from_conn, to_conn)
         m[o] = _cased(new, to_conn, cross)
+    for o, new in mapping.items():                    # owners named in the tab but not found in the sources
+        if o not in m and new:
+            m[o] = _cased(new, to_conn, cross)
     return m
 
 
@@ -275,6 +295,7 @@ def new_source(layer, to_conn, mapping):
     u.setWkbType(QgsWkbTypes.Unknown if hasattr(QgsWkbTypes, "Unknown") else 0)
     u.removeParam("stcalcext")
     u.setParam("stcalcext", "1")                  # exact extent of the new table
+    _set_fixed(u)
     if u.hasParam("stquery") and u.param("stquery"):
         sql = map_owner_sql(QF.decode(u.param("stquery")), mapping)
         u.removeParam("stquery")
@@ -356,11 +377,14 @@ def _pg_to_st(conn, l, to, mapping):
     filt = SC.filter_to(old.sql(), to_pg=False)
     table = old.table()
     if table.startswith("("):                          # PostgreSQL SQL layer -> plugin query layer
-        sql = SC.case_names(table[1:-1].strip(), upper=True)
+        sql = SC.case_names(SC.unwrap_dbmanager(table[1:-1].strip()), upper=True)
         sql = map_owner_sql(sql, {k.upper(): v for k, v in mapping.items()})
+        targets = sorted(set(v for v in mapping.values() if v))
+        if len(targets) == 1 and not re.search(r"\bWITH\b", sql, re.I):
+            sql = SC.qualify(sql, targets[0])          # tables without owner (PostgreSQL search_path)
         rel = SC.first_relation(sql)
         if rel is None:
-            return u.uri(False), FAIL, "the query has no FROM owner.table"
+            return u.uri(False), FAIL, "the query has no FROM owner.table - write the owner in its SQL"
         owner, tbl = (x.strip('"') for x in rel)
         owner, tbl = owner.upper() if owner == owner.lower() else owner, tbl.upper() if tbl == tbl.lower() else tbl
         cols = {r[0]: r[1] for r in conn.fetchall(
@@ -370,15 +394,21 @@ def _pg_to_st(conn, l, to, mapping):
         if not cols or geom is None:
             return u.uri(False), FAIL, "table %s.%s with an ST_GEOMETRY column not found" % (owner, tbl)
         key = _ora_key(conn, owner, tbl, cols)
-        pkey = old.keyColumn().strip('"')
-        sql = SC.pg_to_ora(sql, old.geometryColumn() or "geom", geom,
-                           pkey if pkey and pkey.upper() not in cols else None, key)
+        # PostgreSQL's key column (gid, id ...) -> Esri's row id, when the Oracle table has no such column
+        pkey = None
+        for cand in [old.keyColumn().strip('"'), "gid", "fid", "ogc_fid", "id", "objectid"]:
+            if cand and cand.upper() not in cols and re.search(r'(?<![\w$#])"?%s"?(?![\w$#])' % re.escape(cand),
+                                                              SC._code_mask(sql), re.I):
+                pkey = cand
+                break
+        sql = SC.pg_to_ora(sql, old.geometryColumn() or "geom", geom, pkey, key)
         u.setDataSource(owner, tbl, geom, filt, "")
         u.setParam("stquery", QF.encode(sql))
     else:
         owner = mapping.get(old.schema().strip('"')) or old.schema().upper()
         u.setDataSource(owner, table.strip('"').upper(), "", filt, "")
     u.setParam("stcalcext", "1")
+    _set_fixed(u)
     return _st_validate(conn, l, u.uri(False))
 
 

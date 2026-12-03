@@ -20,7 +20,7 @@
 - Query layers from your own SQL (joins, GROUP BY, Esri spatial functions), editable from the layer menu.
 
 ## Install
-1. Download [`releases/st_geometry_provider-1.8.zip`](releases/st_geometry_provider-1.8.zip).
+1. Download [`releases/st_geometry_provider-1.9.zip`](releases/st_geometry_provider-1.9.zip).
 2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*.
 3. Click **Add ST_Geometry Layer(s)…**, pick a connection, list tables, add. Three tabs: **Layers** (add, with the per-layer options), **General settings** (applied at once to every layer) and **Scheme** (feature classes, fields × subtypes, domains and their values).
 

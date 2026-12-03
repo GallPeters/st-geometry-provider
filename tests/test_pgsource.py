@@ -104,6 +104,38 @@ check("PG SQL layer -> plugin query layer: owner, gid -> OBJECTID, geom -> SHAPE
       by[lps.id()][2] == CS.OK and qs.startswith("select b.OBJECTID, b.name, b.SHAPE from GIS.bldg b")
       and "sde.st_intersects(b.SHAPE, b.SHAPE) = 1" in qs and "'a.x'" in qs and uq.table() == "BLDG",
       "%s | %s" % (by[lps.id()][2:], qs))
+check("PG -> ST: versioned view and domain / subtype descriptions on (like Add), for plain and query layers",
+      all(QgsDataSourceUri(x[1]).param("stevw") == "1" and QgsDataSourceUri(x[1]).param("stdomains") == "1" for x in r))
+
+
+class _PgSql(object):
+    def __init__(self, sql):
+        self._s = PG_URI + " key='_uid_' table=\"(%s)\" (geom)" % sql.replace('"', '\\"')
+
+    def source(self):
+        return self._s
+
+    def providerType(self):
+        return "postgres"
+
+    def fields(self):
+        return []
+
+
+dbm = ('SELECT row_number() over () AS _uid_,* FROM (select r.gid, r.name, r.geom, '
+       'sum(st_length(r.geom)) over (partition by r.name) as l from a.bldg as r where r.name is not null '
+       'and r.active = true) AS _subq_1_\n')
+rd = CS.check([_PgSql(dbm)], ("cfg", "DEV"), {"a": "GIS"}, ("pg", "PGPROD"))[0]
+qd = QF.decode(QgsDataSourceUri(rd[1]).param("stquery")) if rd[1] else ""
+check("DB Manager SQL layer (row_number _uid_ wrapper, AS alias, = true, ST_Length) -> Oracle query layer",
+      rd[2] == CS.OK and qd == "select r.OBJECTID, r.name, r.SHAPE, sum(r.SHAPE.len) over (partition by r.name) as l "
+      "from GIS.bldg r where r.name is not null and r.active = 1", "%s | %s" % (rd[2:], qd))
+rj = CS.check([_PgSql('select r.*, x.l from bldg r join (select name, sum(st_length(geom)) l from bldg group by name) '
+                      'as x on r.name = x.name')], ("cfg", "DEV"), {"": "GIS"}, ("pg", "PGPROD"))[0]
+qj = QF.decode(QgsDataSourceUri(rj[1]).param("stquery")) if rj[1] else ""
+check("total length per name as a join (tables without owner, AS x, st_length(geom)) -> Oracle query layer",
+      rj[2] == CS.OK and qj == "select r.*, x.l from GIS.bldg r join (select name, sum(sde.st_length(SHAPE)) l "
+      "from GIS.bldg group by name) x on r.name = x.name", "%s | %s" % (rj[2:], qj))
 undo, done = CS.apply([x for x in r if x[0] is lp])
 check("PG -> ST change: same layer (id, name), ST Geometry, valid; style and filter kept",
       lp.providerType() == "stgeometry" and lp.isValid() and lp.name() == "pg buildings"
@@ -121,6 +153,10 @@ l1 = QgsVectorLayer("stcfg='DEV' table=\"GIS\".\"BLDG\" (SHAPE) sql=\"HEIGHT\" >
 lq = QgsVectorLayer("stcfg='DEV' table=\"GIS\".\"BLDG\" (SHAPE) stquery='%s'" % QF.encode(QSQL), "names", "stgeometry")
 for l in (l1, lq):
     QgsProject.instance().addMapLayer(l)
+rf = CS.check([l1], ("cfg", "DEV"), {"GIS": "GIS"}, ("cfg", "DEV"))
+check("same connection: a layer without the fixed options gets them (repair of layers moved by 1.8)",
+      CS.needs_fixed(l1) and rf[0][2] == CS.OK and QgsDataSourceUri(rf[0][1]).param("stdomains") == "1"
+      and QgsDataSourceUri(rf[0][1]).param("stevw") == "1", str(rf[0][2:]))
 r = CS.check([l1, lq], ("pg", "PGPROD"), {"GIS": "a"}, ("cfg", "DEV"))
 by = {x[0].id(): x for x in r}
 u = QgsDataSourceUri(by[l1.id()][1])

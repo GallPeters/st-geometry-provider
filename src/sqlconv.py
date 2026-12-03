@@ -198,10 +198,63 @@ def _part_pg(x, text, ora_geom, pg_geom):
 
 
 # ------------------------------------------------------------------ PostgreSQL -> Oracle
-def pg_to_ora(sql, pg_geom="geom", ora_geom="SHAPE", pg_key=None, ora_key=None):
+_DBM = re.compile(r'^\s*SELECT\s+row_number\s*\(\s*\)\s*over\s*\(\s*\)\s*AS\s+"?_uid_"?\s*,\s*\*\s+FROM\s*\((.*)\)\s*'
+                  r'(?:AS\s+)?"?_subq_\d+_"?\s*$', re.I | re.S)
+
+
+def unwrap_dbmanager(sql):
+    """QGIS DB Manager wraps a SQL layer as SELECT row_number() over () AS _uid_,* FROM (<sql>) AS _subq_1_ ->
+    the user's own SQL (the plugin finds the key itself)."""
+    m = _DBM.match(sql or "")
+    return m.group(1).strip() if m else sql
+
+
+_KW = {"SELECT", "LATERAL", "ONLY", "UNNEST", "VALUES", "WITH"}
+
+
+def qualify(sql, owner):
+    """Tables written without owner after FROM / JOIN -> owner.table (Oracle would look in the login schema)."""
+    def rep(x, t):
+        name = x.group(2)
+        if name.upper() in _KW:
+            return t
+        return "%s%s.%s" % (t[:x.start(2) - x.start()], owner, t[x.start(2) - x.start():])
+    return _sub(sql, r'\b(FROM|JOIN)\s+([A-Za-z_][\w$#]*)\b(?!\s*[.(])', rep)
+
+
+def _drop_alias_as(sql):
+    """Oracle refuses AS before a table alias: FROM a.roads AS t, JOIN (...) AS x -> without AS."""
+    sql = _sub(sql, r'\b(FROM|JOIN)(\s+(?:_+|[A-Za-z_][\w$#]*)(?:\s*\.\s*(?:_+|[A-Za-z_][\w$#]*))?)\s+AS\s+',
+               lambda x, t: t[:x.end(2) - x.start()] + " ")
+    m = _code_mask(sql)
+    for x in reversed(list(re.finditer(r'\)\s*AS\s+(?=[A-Za-z_"])', m, re.I))):
+        depth, k = 0, x.start()                       # the matching '(' - a sub-query in FROM / JOIN?
+        while k >= 0:
+            if m[k] == ")":
+                depth += 1
+            elif m[k] == "(":
+                depth -= 1
+                if depth == 0:
+                    break
+            k -= 1
+        before = m[:k].rstrip()
+        if k > 0 and re.search(r"(\bFROM|\bJOIN|,)$", before, re.I) and re.match(r"\(\s*(SELECT|WITH)\b", m[k:], re.I):
+            sql = sql[:x.start() + 1] + " " + sql[x.end():]
+    return sql
+
+
+def pg_to_ora(sql, pg_geom="geom", ora_geom="SHAPE", pg_key=None, ora_key=None, owner=None):
+    sql = unwrap_dbmanager(sql)
     _forbid(sql, [(r"::", ":: cast (PostgreSQL only - use CAST(x AS type))"), (r"\bILIKE\b", "ILIKE (PostgreSQL only)"),
                   (r"\bst_dwithin\s*\(", "ST_DWithin (no Esri function - use sde.st_distance(a, b) < d)")])
     sql = _sub(sql, r"\bLIMIT\s+(\d+)\s*$", r"FETCH FIRST \1 ROWS ONLY")
+    sql = _drop_alias_as(sql)
+    sql = _sub(sql, r"\b(row_number|rank|dense_rank)\s*\(\s*\)\s*over\s*\(\s*\)", r"\1() OVER (ORDER BY NULL)")
+    sql = _sub(sql, r"\bnow\s*\(\s*\)|\bCURRENT_TIMESTAMP\b", "SYSDATE")
+    sql = _sub(sql, r"(?<![\w.])true\b", "1")
+    sql = _sub(sql, r"(?<![\w.])false\b", "0")
+    if owner:
+        sql = qualify(sql, owner)
     # ST_Length(t.geom) -> t.SHAPE.len (Esri's stored value: no conversion of the shape)
     gq = r'(?:"%s"|%s)' % (re.escape(pg_geom), re.escape(pg_geom))
     sql = _sub(sql, r"\b(ST_Length|ST_Area|ST_XMin|ST_YMin|ST_XMax|ST_YMax|ST_NPoints|ST_SRID)\s*\(\s*((?:[A-Za-z_][\w$#]*|_+)\s*\.\s*)?(%s|_+)\s*\)"
@@ -233,9 +286,15 @@ def pg_to_ora(sql, pg_geom="geom", ora_geom="SHAPE", pg_key=None, ora_key=None):
     return case_names(sql, upper=True)
 
 
+_ESRI_FN = {"len": "st_length", "area": "st_area", "minx": "st_minx", "miny": "st_miny", "maxx": "st_maxx",
+            "maxy": "st_maxy", "numpts": "st_numpoints", "srid": "st_srid"}
+
+
 def _part_ora(x, text, pg_geom, ora_geom):
     part = _PART_OF[x.group(1).upper()]
     qual = text[x.start(2) - x.start():x.end(2) - x.start()].replace(" ", "") if x.group(2) else ""
+    if not qual:                                   # Oracle reads t.SHAPE.len only with the table's alias
+        return "sde.%s(%s)" % (_ESRI_FN[part], ora_geom)
     return "%s%s.%s" % (qual, ora_geom, part)
 
 

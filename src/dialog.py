@@ -524,9 +524,10 @@ class AddLayerDialog(QDialog):
         if not layers:
             self.status.setText("Tick at least one layer.")
             return None
-        if to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items()):
+        if (to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items())
+                and not any(CS.needs_fixed(l) for l in layers)):
             self.status.setText("From and To are the same.")
-            return None
+            return None                                # (same connection: still refreshes the fixed options)
         try:
             with _Busy():
                 res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from))
@@ -655,7 +656,7 @@ class AddLayerDialog(QDialog):
         for g in (self.sch_grid, self.dom_grid):              # compact cells: more rows and columns on screen
             g.setWordWrap(False)
             g.setStyleSheet("QTableWidget::item { padding: 0px 3px; }")
-            h = g.fontMetrics().height() + 4
+            h = g.fontMetrics().height() + 10              # room for capitals and accents
             vh = g.verticalHeader()
             vh.setMinimumSectionSize(h)
             vh.setDefaultSectionSize(h)
