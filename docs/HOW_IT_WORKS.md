@@ -2,7 +2,7 @@
 
 Version 2.1 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
 
-**Where to look:** first use → [Quick start](#quick-start-from-opening-qgis-to-a-working-project) · what it can't do → [§11 Limitations and considerations](#11-limitations-and-considerations) · unusual situations → [§24 Edge cases](#24-edge-cases) · before you rely on a project → [§25 Things to check in your project](#25-things-to-check-in-your-project) · something wrong → [§12 Troubleshooting](#12-troubleshooting).
+**Where to look:** first use → [Quick start](#quick-start-from-opening-qgis-to-a-working-project) · what it can't do → [§11 Limitations and considerations](#11-limitations-and-considerations) · unusual situations → [§24 Edge cases](#24-edge-cases) · before you rely on a project → [§25 Things to check in your project](#25-things-to-check-in-your-project) · something wrong → [§12 Troubleshooting](#12-troubleshooting) · domain codes ↔ descriptions between databases → [§26 Domain values](#26-domain-values-codes--descriptions-between-databases).
 
 ---
 
@@ -32,7 +32,7 @@ Leave the password empty if you want to be asked once per QGIS session.
 
 **Move a project to another database (Change source tab).**
 1. Pick *From* (the connection the layers use now) and *To* (any Oracle, PostgreSQL connection or pg_service).
-2. Correct *New owner* if needed. If the new database keeps domain descriptions instead of codes (or the reverse), choose the direction in *Domain values* and tick those fields.
+2. Correct *New owner* if needed. If the new database keeps domain descriptions instead of codes (or the reverse), choose the direction in *Domain values* and tick those fields (§26).
 3. Press **Check**. Fix any row by hand with **Edit...** and press **Check** again.
 4. Press **Change**, then **save the project**. **Undo** puts the layers back.
 
@@ -356,7 +356,7 @@ The log shows `versioned view read as hybrid …` when the layer loads, and the 
 - **SQL translation is common syntax only.** Oracle-only or PostgreSQL-only constructs fail Check with the reason, and you fix them with *Edit...* (§20, §24).
 - **Moving a query layer to PostgreSQL** needs the layer to have been loaded once in this session, so its SQL is analysed. Otherwise Check says *open it once first*.
 - **Value maps moved to PostgreSQL** stay as copies of the descriptions. They aren't refreshed from the geodatabase there.
-- **Domain values** (codes <-> descriptions): only plain comparisons (`=`, `<>`, `IN`, `NOT IN` with values) are changed; ordered comparisons, `LIKE`, simple `CASE "F" WHEN`, map tips and actions are reported and stay as they are. The descriptions must be stored exactly as in the geodatabase XML (spaces, case).
+- **Domain values** (codes <-> descriptions): only plain comparisons (`=`, `<>`, `IN`, `NOT IN` with values) are changed; ordered comparisons, `LIKE` and the short `CASE "F" WHEN` are reported and stay as they are; calculations, map tips, actions and layouts stay as they are without a report (§26). The descriptions must be stored exactly as in the geodatabase XML (spaces, case).
 - **Nothing is saved** until you save the project. *Undo* works until QGIS closes.
 
 ### Performance and the database
@@ -613,16 +613,7 @@ Two buttons: *Restore defaults* resets parallel sessions and plain scan to their
 
 **Between PostgreSQL (PostGIS) and ST Geometry.** *From* also lists the project's PostgreSQL layers (by saved connection or service); *To* also lists QGIS's saved PostgreSQL connections and the services of `pg_service.conf` (`PGSERVICEFILE`, `%APPDATA%\postgresql\.pg_service.conf`, `~/.pg_service.conf`, `PGSYSCONFDIR`). Owner and table names take the target's case (`a.buildings` <-> `B.BUILDINGS`; *New owner* follows the target until you type a name). The geometry column and key come from the target: Esri's ST_GEOMETRY column and registered row id in Oracle, `geometry_columns` and the primary key in PostgreSQL. Filters and query layers are translated (`src/sqlconv.py`): `t.SHAPE.len` <-> `ST_Length(t.geom)` (also `.area`, `.minx`...), `sde.st_intersects(a, b) = 1` <-> `ST_Intersects(a, b)`, `sde.st_*` <-> `st_*`, `NVL` -> `COALESCE`, `MINUS` <-> `EXCEPT`, `LIMIT n` -> `FETCH FIRST n ROWS ONLY`, quoted names' case; text in quotes is never changed. Oracle-only (ROWNUM, DECODE, CONNECT BY, `(+)`, DUAL) or PostgreSQL-only (`::` casts, ILIKE, ST_DWithin) SQL fails Check with the reason. A plugin query layer becomes a PostgreSQL SQL layer returning the same features and columns: the table's rows joined to the SQL (by key, or by the GROUP BY columns with the same WHERE), keyed by the table's primary key; a PostgreSQL SQL layer becomes a plugin query layer (its key column -> the Esri row id). Check runs every new source on the target (no rows read). Style and labels are kept even when the old database cannot be reached; field aliases and form widgets are kept when only the case of a field name changes. Feature ids differ between the two databases (saved selections by id do not carry over). Moved layers get the fixed options of the Add dialog (versioned view, domain / subtype descriptions); choosing the same connection in From and To adds them to layers that lack them. QGIS DB Manager's `_uid_` wrapper is removed, `AS` before table aliases dropped, tables without owner get the target owner, and the PostgreSQL key column (`gid`, `id`, ...) becomes Esri's row id.
 
-**Domain values: codes <-> descriptions (2.1).** Some databases keep a domain's **description** in the field instead of its code (`BUILDINGS_TYPE = 'Agriculture building'`, not `100`). When layers move between such a database and one that keeps codes, the values written in the project must change too. *Domain values* (between the owners and the results):
-- **Direction:** *Codes -> descriptions* (to a database that keeps descriptions) or *Descriptions -> codes* (back).
-- **Fields:** a drop-down list of tick boxes with every field that has a domain, and the subtype field, in the From layers (*n of m ticked*; *Select / Clear all*). Fields of loaded ST Geometry layers are listed at once; *Check* adds the rest (e.g. PostgreSQL layers moving to ST Geometry: Check, tick, Check again). Tick the fields whose values the new database keeps the other way; the subtype field too when it holds subtype names there.
-- **What changes:** the layer filter and a query layer's SQL (in the target's SQL, checked there by *Check*), rule filters of symbols and labels, label and data-defined expressions, virtual fields, default values, constraints, conditional styles and categorized styles. *Check* shows per layer `domains: N value(s) changed` and anything it cannot change (status WARNING); *Change* applies it; *Undo* restores the previous style too.
-- **Subtypes:** the domains come from the geodatabase XML (as the *Scheme* tab shows them) - the layer's own for ST Geometry layers, the target's for PostgreSQL layers. When the same code means different things per subtype, a comparison is written per subtype: `"MATERIALS" = 10` -> `(("BUILDINGS_TYPE" = 'Agriculture building' AND "MATERIALS" = 'Wood') OR ("BUILDINGS_TYPE" = 'Resident building' AND "MATERIALS" = 'Stone') OR (("BUILDINGS_TYPE" IS NULL OR "BUILDINGS_TYPE" NOT IN (...)) AND "MATERIALS" = <default domain's description>))`. Subtypes whose meaning equals the default domain's are merged into the last part. Same for `<>`, `IN`, `NOT IN`; rows with NULL keep the original result, also under `NOT`. When the meaning is the same everywhere, it is a plain `"MATERIALS" = 'Wood'`.
-- **Codes without a description** (no domain in that subtype, or not in it) stay the code: a number in QGIS expressions, `'10'` in SQL (the column holds text there).
-- **Categorized styles:** categories get the descriptions; when a category's code means different things per subtype, the style becomes rule-based with one exact rule per category.
-- **Not changed, reported in Check:** `>`, `<`, `BETWEEN`, `LIKE` on a ticked field (descriptions are not in code order), `CASE "F" WHEN 10 ...` (write `CASE WHEN "F" = 10`), comparisons with another field, a variable or a calculation, graduated styles, values inside map tips and actions. Fix those by hand after *Change*.
-- **Value maps:** fields that hold descriptions lose their Value Map widget and the plugin does not add one there (the source remembers them: `stdescvals=`). Back to codes, the plugin's value maps return.
-- Layers changed by hand with *Edit...* keep the filter and SQL you typed (they are not rewritten again); their styles are.
+**Domain values (2.1)** - between the owners and the results: when the new database keeps a domain's *description* in a field where this one keeps the *code* (or the reverse), tick those fields and Check / Change rewrite the values written in the project. See **§26**.
 
 **Scheme** - the geodatabase scheme read directly from the XML in `SDE.GDB_ITEMS` (ArcSDE XML storage too), in ArcGIS terms: **Feature Classes**, **Tables** and **Domains** (Coded Value / Range). Click a feature class or table to see its **Subtype Field**, **Default Subtype** and a grid with its **fields as rows and subtypes as columns** (`code - description`); each cell is the **domain** of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see **Domain Type, Description, Field Type, Split / Merge Policy** and its **Code / Description** list (or **Minimum / Maximum Value** of a range domain). Items are read when opened, and read again each time a project is opened (or with *Refresh*). Only the **tables *List tables* shows** are listed (the `schemas` of the connection in `connections.json`), and only the **domains they use** (from `SDE.GDB_ITEMRELATIONSHIPS`; every domain if that is not readable).
 
@@ -680,7 +671,7 @@ Raw fields whose domain is **the same for every subtype**, and the subtype field
 
 **What you see:** the attribute table and forms show the description instead of the code (Value Map); *Filter… / Query Builder* lists values as `code - description` and inserts the code (`TYPE = 11`); the expression builder shows `description [code]`. Where a code means different things per subtype, all meanings are shown (`Res-1 / Com-1`). The **Scheme** tab shows which domain each subtype uses.
 
-The raw values are never changed. If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
+The raw values are never changed. (Databases that store the *description* itself in the field: see §26 - such fields get no value map.) If `SDE.GDB_ITEMS` isn't readable for your user, the layer loads without descriptions and the log says why.
 
 Geodatabases created with ArcSDE XML storage (`XML_COLUMN_STORAGE = SDE_XML`) keep only a document ID in `GDB_ITEMS.DEFINITION`; the plugin then reads the document from `SDE.SDE_XML_DOC<n>` (plain or compressed). Your user also needs SELECT on that table (and ideally on `SDE.SDE_XML_COLUMNS`).
 
@@ -775,3 +766,81 @@ The test area is a small square around the table's first feature, so the checks 
 - [ ] Expressions that quote field names in another case (Oracle ↔ PostgreSQL) still work.
 - [ ] Domain values (codes ↔ descriptions): read every WARNING of Check (comparisons it could not change), then look at the filters and rule-based styles of a few layers; the counts in the attribute table / rules should match the old database.
 - [ ] **Save the project** (*Undo* is only kept until QGIS closes).
+
+
+---
+
+## 26. Domain values: codes ↔ descriptions between databases
+
+### When you need it
+Some databases keep a domain's **description** in the field instead of its **code**: `BUILDINGS_TYPE = 'Agriculture building'` where the geodatabase you work on keeps `100`. A project made on one cannot simply be moved to the other: every value written in it (filters, rules, labels, styles) names codes where the other database has descriptions. *Domain values* in the **Change source** tab rewrites those values while the layers move.
+
+The codes and descriptions come from the geodatabase XML (`SDE.GDB_ITEMS`, the same as the *Scheme* tab shows): the layer's own geodatabase for ST Geometry layers, the target's for PostgreSQL layers moving to ST Geometry. Moving between two PostgreSQL databases there is no geodatabase to read, so nothing is listed.
+
+### Step by step
+1. *Change source* tab: choose **From** and **To** (and the owners, as usual).
+2. **Domain values** row (between the owners and the results):
+   - **Direction:** *Codes -> descriptions* (the new database keeps descriptions) or *Descriptions -> codes* (back).
+   - **Fields:** the drop-down list of tick boxes holds every field with a domain, and the subtype field (marked *(subtype)*), of the From layers, with the number of layers that have it. It shows *n of m ticked*; *Select / Clear all* ticks all fields, or unticks all when all are ticked. Tick the fields whose values the new database keeps the other way. Tick the subtype field too if it holds subtype **names** there.
+   - Fields of loaded ST Geometry layers are listed at once. PostgreSQL layers' fields are listed after the first *Check* (the target's XML is read then): Check, tick, Check again.
+3. **Check** - nothing changes yet. Each layer's result shows `domains: N value(s) changed`; anything that could not be changed is listed after `check:` and the layer is a **WARNING** (it can still be moved). The new filter and query SQL are run on the target like any other Check.
+4. **Change** - the layers move and their values are rewritten. **Undo** puts back the sources **and** the previous styles.
+5. Save the project. Then look at a few layers (§25).
+
+Same connection in From and To with ticked fields rewrites the values only - for a project already moved to the other database without them.
+
+### What is rewritten
+
+| Where | How |
+|---|---|
+| Layer filter | In the target's SQL (Oracle or PostgreSQL), checked on the target |
+| Query layer SQL (plugin query layer or PostgreSQL SQL layer) | Every table column of a ticked field, also columns the layer does not show (`WHERE t.ZONE IN (...)`) |
+| Rule-based styles and rule-based labels | Each rule's filter |
+| Label expression, data-defined properties (colour, size, visibility...) | The expression |
+| Virtual fields, default values, constraints, conditional styles, display expression | The expression |
+| Categorized style on a ticked field | Category values become descriptions (or codes). If a category's code means different things per subtype, the style becomes **rule-based** with one exact rule per category, keeping each symbol and label. |
+| Value Map widgets | Removed from fields that now hold descriptions; the plugin adds none there (the layer source lists them: `stdescvals=`). Back to codes, the plugin's value maps return. |
+
+Only comparisons with plain values are changed: `=`, `<>`, `!=`, `IN (...)`, `NOT IN (...)`, in either order (`10 = "F"`), anywhere in an expression (inside `CASE WHEN`, with `AND` / `OR` / `NOT`).
+
+### Examples
+Domains of the examples: `BUILDINGS_TYPE` (subtype field) 100 = Agriculture building, 200 = Resident building. `MATERIALS` 10 = Wood for agriculture buildings, Stone for resident buildings; default domain (other subtypes): 10 = Wood. `ZONE` has one domain for all subtypes: A = Zone A.
+
+| Before (codes) | After (*Codes -> descriptions*) |
+|---|---|
+| `"ZONE" = 'A'` | `"ZONE" = 'Zone A'` (same meaning everywhere: one plain comparison) |
+| `"BUILDINGS_TYPE" = 100` | `"BUILDINGS_TYPE" = 'Agriculture building'` (subtype field ticked) |
+| `"MATERIALS" = 10` | `(("BUILDINGS_TYPE" = 'Resident building' AND "MATERIALS" = 'Stone') OR (("BUILDINGS_TYPE" IS NULL OR "BUILDINGS_TYPE" NOT IN ('Resident building')) AND "MATERIALS" = 'Wood'))` |
+| `"MATERIALS" <> 10` | the same with `<>` in each part |
+| `"MATERIALS" IN (10, 20)` | per subtype: `"MATERIALS" IN ('Stone', 'Brick')` ... |
+| `"MATERIALS" = 99` (no description) | unchanged: the code stays |
+| `"MATERIALS" > 10` | unchanged, reported |
+
+Back (*Descriptions -> codes*), `"MATERIALS" = 'Stone'` becomes the code of *Stone* in each subtype, e.g. `(("BUILDINGS_TYPE" = 100 AND "MATERIALS" = 30) OR ("BUILDINGS_TYPE" = 200 AND "MATERIALS" = 10))`; a description with several codes becomes `IN (...)`.
+
+### How the subtype case is made exact
+- One part per group of subtypes in which the value means the same; the **last part** covers rows of any other subtype or with no subtype, where ArcGIS uses the field's **default domain**. Subtypes whose meaning equals the default's are merged into that last part, so the result stays short.
+- The subtype field is written in its form on the **new** database: names when it is ticked (*Codes -> descriptions*), codes otherwise.
+- **NULLs** give the same result as before: a row with NULL `MATERIALS` is not matched by `= 10` nor by `<> 10`, exactly as before. Under an outer `NOT`, each part also gets `"BUILDINGS_TYPE" IS NOT NULL`, so rows without a subtype are never miscounted.
+- *Descriptions -> codes*, `<>` / `NOT IN`: in a subtype where the description has no code, every row with a value is kept (`... AND "MATERIALS" IS NOT NULL`); with `=` / `IN` that subtype simply drops out.
+- **Codes without a description** (no domain in that subtype, or not in it) stay the code: a number in QGIS expressions (`9`), text in SQL (`'9'` - the column holds text on a description database, and Oracle / PostgreSQL refuse comparing text with a number).
+- Field names keep their case and quoting (`t."materials"` gives `t."buildings_type"`).
+
+### Not changed - reported by Check, fix by hand after Change
+- `>`, `<`, `>=`, `<=`, `BETWEEN`, `LIKE` / `ILIKE` on a ticked field: descriptions are not in code order (nor codes in description order). Use `IN (...)` instead.
+- `CASE "F" WHEN 10 THEN ...` (the short CASE): write `CASE WHEN "F" = 10 THEN ...`.
+- A ticked field compared with another field, a variable or a function result (`"F" = "G"`, `"F" = @x`).
+- *Descriptions -> codes*: a description that is not in the domain (typo, other spelling) - `no code has this value`.
+- A comparison whose meaning depends on the subtype, in a layer without the subtype column (a query layer that does not select it).
+- Graduated styles on a ticked field.
+
+**Left as they are without a report** - look at them yourself: a ticked field used in a calculation (`"F" + 1 = 11`); map tips, actions and diagrams; print layouts, atlas filters and anything else outside the layer. (A ticked field only shown - a label `"F"` or `'Type: ' || "F"` - needs no change: it simply shows the description.)
+
+### Good to know
+- **Nothing ticked: nothing happens.** Check then reads no domain XML for ST Geometry layers, and a plain move is exactly as before - also where `SDE.GDB_ITEMS` is not readable. With ticked fields that cannot be read there, the layer is a WARNING with the reason (`domains not read: ...`).
+- **Safe to run twice**: values already in the new form are left as they are and not counted.
+- **Exact spelling**: the database must store the descriptions exactly as in the geodatabase XML (spaces, case, accents). Compare a few values with the *Scheme* tab.
+- **Edit...**: a filter or SQL you typed in *Edit...* is final and not rewritten again; the layer's style still is.
+- **Order of the work**: owners and SQL translation (Oracle <-> PostgreSQL) come first, the domain values are rewritten in the translated SQL.
+- **Undo** keeps the previous style until QGIS closes; after saving the project, keep a copy of the old project file if you may need to go back.
+- Rule-based styles made from a categorized one keep the categories' symbols and labels; their filters are longer, but QGIS evaluates them per feature as before.

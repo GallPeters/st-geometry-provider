@@ -6,7 +6,7 @@
   - **Per subtype**: where the same code means different things per subtype, a comparison is written per subtype (with the subtype field), plus the field's default domain for rows of other / no subtype - exact, NULLs included. `"MATERIALS" = 10` -> `(("BUILDINGS_TYPE" = 'Agriculture building' AND "MATERIALS" = 'Wood') OR ("BUILDINGS_TYPE" = 'Resident building' AND "MATERIALS" = 'Stone') OR (...default...))`; also `<>`, `IN`, `NOT IN`.
   - A code without a description (no domain in that subtype) stays the code - a number in QGIS expressions, `'10'` in SQL (the column holds text).
   - A categorized style whose codes mean different things per subtype becomes rule-based with exact rules; otherwise its categories get the descriptions.
-  - Not changed and reported: `>`, `<`, `BETWEEN`, `LIKE` on a ticked field, `CASE "F" WHEN ...`, comparisons with another field or a calculation.
+  - Not changed and reported: `>`, `<`, `BETWEEN`, `LIKE` on a ticked field, `CASE "F" WHEN ...`, comparisons with another field or a variable. Left as is without a report: calculations on a ticked field, map tips, actions, layouts.
   - Value maps are removed from (and no longer added to) fields that hold descriptions.
 
 ## 2.0
