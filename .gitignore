@@ -14,3 +14,7 @@ Thumbs.db
 *.zip
 !releases/*.zip
 dist/
+
+# internal slides (not published)
+docs/ST_Geometry_Provider_overview*.pptx
+tools/slides/
