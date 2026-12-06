@@ -2,6 +2,46 @@
 
 Version 2.0 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
 
+**Where to look:** first use → [Quick start](#quick-start-from-opening-qgis-to-a-working-project) · what it can't do → [§11 Limitations and considerations](#11-limitations-and-considerations) · unusual situations → [§24 Edge cases](#24-edge-cases) · before you rely on a project → [§25 Things to check in your project](#25-things-to-check-in-your-project) · something wrong → [§12 Troubleshooting](#12-troubleshooting).
+
+---
+
+## Quick start: from opening QGIS to a working project
+
+**Install (once).** *Plugins → Manage and Install Plugins → Install from ZIP* → `st_geometry_provider-2.0.zip`. Restart QGIS after an update; if an older copy is still active, QGIS shows a message saying so.
+
+**Connection (once).** Either:
+- a QGIS Oracle connection (*Browser → Oracle → New Connection*), or
+- `st_geometry_connections.json` in your QGIS profile folder (§13). It survives plugin re-installs, and its `schemas` list keeps the table list short.
+
+Leave the password empty if you want to be asked once per QGIS session.
+
+**Open the dialog.** Use *Database → ST Geometry Provider → Add ST_Geometry Layer(s)...*. The same item is also in the *Layer* menu and on the toolbar. The window opens on the connection you used last time.
+
+**Add tables (Layers tab).**
+1. Press *List tables* and search by name.
+2. Tick or select tables, set *Force 2D* and *Polygons as* if needed, then press *Add selected*.
+3. A table that has a versioned view is read as the DEFAULT version, and its layer name ends with **EVW** (§10). Domain and subtype descriptions are shown automatically (§22).
+
+**Add a query layer (Layers tab → Query layer).** Write Oracle SQL. The table's key (OBJECTID) or the columns to join on give the fast mode; a computed shape gives the in-memory mode (§20). Ctrl+Space suggests tables, columns, `sde.` functions and `SHAPE.` parts. To change the SQL later, right-click the layer and choose *Edit query...*.
+
+**Work with the layers as usual.**
+- Style, label, Identify, select, attribute table, filter.
+- *Layer filter* is Oracle SQL. On a query layer, the SQL's own columns can be used there too (§20).
+- Rule-based and data-defined styles use QGIS expressions, including `@map_scale`, `$area` and `$length` (§7).
+
+**Move a project to another database (Change source tab).**
+1. Pick *From* (the connection the layers use now) and *To* (any Oracle, PostgreSQL connection or pg_service).
+2. Correct *New owner* if needed.
+3. Press **Check**. Fix any row by hand with **Edit...** and press **Check** again.
+4. Press **Change**, then **save the project**. **Undo** puts the layers back.
+
+See §20 for details.
+
+**Check a table on your database (General settings tab).** Select a table in the Layers tab and press *Run tests* (§23). Each result line is short and contains no names, so you can type it out of a closed network.
+
+**Save the project.** Each layer stores its connection name, never a password. The key, type, CRS, extent and decoder settings are stored too, so reopening runs no detection.
+
 ---
 
 ## 1. In one paragraph
@@ -180,6 +220,22 @@ So a "polygon with 2 rings" can be either of two things, and both are handled co
 
   Anything else (functions, dates, `$area`, …) is evaluated by QGIS. QGIS always re-checks the **whole** expression on what comes back, so the translation only affects speed, never results.
 
+### Expression variables and geometry functions
+ST Geometry layers are ordinary QGIS vector layers, so every expression variable and function works. This covers rule-based and data-defined styles, labels, the field calculator in virtual fields, select by expression, actions and print layouts.
+
+| Kind | Examples | Notes |
+|---|---|---|
+| Map and project | `@map_scale`, `@map_extent`, `@project_crs` | Rules such as `CASE WHEN @map_scale > 8000 THEN L > 0.8 ELSE L > 0 END` work. On a query layer's SQL columns they are fast (§20). |
+| Layer and feature | `@layer_name`, `@id` / `$id`, `@row_number` | `$id` is the layer key (OBJECTID), or the row number of a query layer without a unique key. |
+| Geometry | `$area`, `$length`, `$perimeter`, `$x`, `$y`, `area($geometry)` | Computed by QGIS from the geometry. `$area` / `$length` use the project's ellipsoid and units (*Project → Properties → General*). `area($geometry)` uses layer units, which are degrees for EPSG:4326. |
+| Stored measures | `SHAPE.len`, `SHAPE.area` | These are **Oracle**, not QGIS expressions. Use them in a query layer's SQL (no per-row Esri call). In QGIS expressions, use the SQL column they produce. |
+
+**Two places do not take QGIS variables:**
+- **Layer filter.** It is Oracle SQL, so `@map_scale` can't be used there. Put scale logic in renderer rules or in scale-dependent visibility instead.
+- **Fast overview.** When zoomed out with *Simplify on provider side* ticked (§15), a feature smaller than one pixel arrives as a pixel-sized square. Styles that use `$area`, `$length` or a geometry generator see that square, not the real shape. Untick the option, or set its *maximum scale*, if a style depends on exact geometry at small scales.
+
+`$area` and `$length` are computed per feature on every redraw. On millions of features, a value precomputed in a query layer (`SUM(t.SHAPE.len)`) or a stored field is much cheaper.
+
 ---
 
 ## 8. Performance design (everything that makes it fast)
@@ -268,13 +324,45 @@ The log shows `versioned view read as hybrid …` when the layer loads, and the 
 
 ---
 
-## 11. Limitations
+## 11. Limitations and considerations
 
-- **Read-only:** no editing.
-- **QGIS Server:** not yet. The provider is designed so it can be loaded there later, but that isn't packaged yet.
-- **Spatial filtering** uses the envelope index; exact geometry tests are done in QGIS only where QGIS asks for them (identify, selection).
-- **Layer extent** comes from `SDE.LAYERS` and may be slightly stale if ArcGIS hasn't updated it. It only affects "Zoom to layer", not what is drawn.
-- Tables with **no integer unique key** need a `key='COLUMN'` in the layer source.
+### What it does not do
+- **Read-only:** no editing, no inserts, no deletes. Use ArcGIS, or move the layer to PostgreSQL with *Change source*, if you need to edit.
+- **QGIS Server:** not supported yet. The provider is designed so it can be loaded there later, but that isn't packaged yet.
+- **Versions:** it reads the base table, or the **DEFAULT** version through `<TABLE>_EVW`. Other named versions and historical moments are not supported (§10).
+- **True curves:** shapes are drawn densified, as Esri stores them (§17).
+- **Raster, annotation, dimension, topology and network** datasets are not read. Only feature classes and tables with an ST_GEOMETRY column are read.
+- **SDO_GEOMETRY tables** are not handled by this plugin. Use QGIS's own Oracle provider for them.
+
+### Data and keys
+- Tables with **no integer unique key** need `key='COLUMN'` in the layer source.
+- **Layer extent:** the exact extent is computed when the layer is added and refreshed in the background on every project open. Until then, *Zoom to layer* uses the stored extent.
+- **Mixed geometry types** in one table: the layer type comes from the first 50 shapes. Shapes of another kind are not drawn (§6).
+- **CRS:** detected from the SDE spatial reference, with EPSG:4326 as the fallback. If a layer appears in the wrong place, set its CRS by hand (*Layer Properties → Source*) and look at the ST_Geometry log.
+- **Domains:** descriptions are read when the project opens. Domains changed in ArcGIS later appear after a reopen or *Refresh*. If a field's domain differs between subtypes, it gets no Value Map (§22B).
+
+### Query layers
+- **SQL columns are a snapshot.** The SQL runs when the layer loads, on *Reload* and on *Edit query*. Shapes and table columns are always live, but values computed by the SQL (e.g. `TOTAL_LEN`) and the list of kept keys change only when the SQL runs again. To refresh, press *Update* in *Edit query...* (same SQL), reopen the project, or run `iface.activeLayer().reload()` in the Python console.
+- **Computed-shape mode keeps every row in memory.** That's fine for thousands of rows but not for millions. For big tables, prefer the fast mode: return the key or join columns, not a computed shape.
+- **The 5,000 limit.** Up to 5,000 keys or names are sent to Oracle as an IN list, so only those rows are read. Above that, the rows are read and dropped on your PC before decoding. That is still correct but slower. Narrow the SQL's WHERE if you can.
+- **Mixed filter parts** (a table column and an SQL column in one OR) are tested on each feature. That is slower, and it turns off the pixel merging of the fast overview. Prefer top-level ANDs.
+- **Feature count** with a filter on SQL columns is one Oracle COUNT when ≤ 5,000 values pass. Above that, the plugin counts by reading the rows, which is slow on millions.
+- **Oracle SQL only:** the layer filter and query SQL are Oracle syntax. QGIS expression syntax is used only for the filter parts on the SQL's own columns.
+
+### Change source
+- **Which layers move:** only ST Geometry and PostgreSQL layers. Other layers (files, QGIS Oracle, WMS) stay as they are.
+- **Feature ids differ** between databases. Anything saved by feature id (e.g. a stored selection) won't match. Relations and joins by field values are kept.
+- **Geometry and key come from the target.** Esri's ST_GEOMETRY column and registered row id in Oracle; `geometry_columns` and the primary key in PostgreSQL. A PostgreSQL table without a primary key needs one (or a unique integer column) to load well.
+- **SQL translation is common syntax only.** Oracle-only or PostgreSQL-only constructs fail Check with the reason, and you fix them with *Edit...* (§20, §24).
+- **Moving a query layer to PostgreSQL** needs the layer to have been loaded once in this session, so its SQL is analysed. Otherwise Check says *open it once first*.
+- **Value maps moved to PostgreSQL** stay as copies of the descriptions. They aren't refreshed from the geodatabase there.
+- **Nothing is saved** until you save the project. *Undo* works until QGIS closes.
+
+### Performance and the database
+- **Sessions:** a large layer uses up to *Parallel sessions* (default 4) Oracle sessions while drawing. Idle sessions stay pooled until QGIS closes (§8). Lower it on a shared database.
+- **Very large layers:** use scale-dependent visibility or provider-side simplification (§15). Drawing millions of features at full detail will always cost time on the network.
+- **Spatial filtering** uses the envelope index. Exact geometry tests are done in QGIS only where QGIS asks for them (identify, selection).
+- **Credentials:** a password in `connections.json` is plain text (§13). Project files hold only the connection name.
 
 ---
 
@@ -282,7 +370,8 @@ The log shows `versioned view read as hybrid …` when the layer loads, and the 
 
 - **View → Panels → Log Messages → "ST_Geometry"**: connection and driver used, detection results, skipped columns, and the full SQL of any failed query.
 - **Run tests** (General settings tab) gives short code lines without coordinates or names, safe to share.
-- If anything misbehaves after the update, set **Parallel sessions = 1** and/or **Driver = Qt OCI only**. Both return to the simplest, single-session code paths.
+- If anything misbehaves after an update, set **Parallel sessions = 1** (General settings tab). This switches to the simplest single-session code path. The driver is not a choice since 1.7: Qt OCI is used automatically when python-oracledb can't connect.
+- **A layer is empty or slow after reopening a project:** look in *Log Messages → ST_Geometry*. A filter that no longer fits the table (e.g. a renamed column) shows as `invalid filter '…'`, or as an Oracle error with the full SQL. Fix it in *Filter…*.
 
 ### Layer source format (advanced)
 
@@ -312,7 +401,7 @@ It then picks one of three plans:
 | Estimated rows > threshold (Auto: 10 % of the table, at least 50,000) | plain scan with envelope conditions (`minx <= :x2 AND maxx >= :x1 …`) |
 | Otherwise | ST grid index (`sde.st_envintersects`) |
 
-For this to work the plugin needs the **exact data extent**. `SDE.LAYERS` can hold a much larger extent than the data (yours did). When a layer is added, the dialog option *"Compute exact data extent"* runs a scan (`MIN/MAX` of the envelope columns; for a versioned view: the unedited base rows plus the edited rows) and stores the result in the layer source (`stext=`). From then on, *Zoom to layer* is exact too. Because the data is live, each time the layer opens (e.g. a saved project) it starts at once with the stored extent and recomputes it in the background (a silent QGIS task, one per table within two minutes); the new extent replaces the old one when it is ready.
+For this to work the plugin needs the **exact data extent**. `SDE.LAYERS` can hold a much larger extent than the data (yours did). When a layer is added, the plugin runs a scan (always on since 1.7; earlier versions had a dialog option *"Compute exact data extent"*) (`MIN/MAX` of the envelope columns; for a versioned view: the unedited base rows plus the edited rows) and stores the result in the layer source (`stext=`). From then on, *Zoom to layer* is exact too. Because the data is live, each time the layer opens (e.g. a saved project) it starts at once with the stored extent and recomputes it in the background (a silent QGIS task, one per table within two minutes); the new extent replaces the old one when it is ready.
 
 When a layer is added, its detected key, geometry type, CRS and extent are now written into the layer source. Saved projects reopen with **no detection queries**.
 
@@ -609,3 +698,64 @@ General settings tab → **Run tests** checks the table selected in the Layers t
 The test area is a small square around the table's first feature, so the checks stay quick on large tables. The check is read-only. The full report is also written to *Log Messages → ST_Geometry*.
 
 **If a layer has no descriptions:** run the tests on that table. The *Domains* line names the cause. For a console check of an existing layer there's also `tools/st_domains_check.py`.
+
+
+---
+
+## 24. Edge cases
+
+| Situation | What happens | What to do |
+|---|---|---|
+| **NULL or empty shape** | The row is in the attribute table but is not drawn. | Nothing. Filter with `SHAPE IS NOT NULL` in a query layer if you don't want those rows. |
+| **Shape the local decoder can't verify** (new entity type, unusual Z layout, edit-table row written differently) | Esri converts it on the server (`sde.st_asbinary`). It is never guessed. | Nothing. The log shows `fallback=<n>` and `decoder=server`. |
+| **Edited row with another SRID** in a versioned table | Converted with `sde.st_transform`. If that fails, it is not drawn. | Run tests; check the **Sea code** line (§10). |
+| **Feature drawn in the wrong place** | Shapes are checked against Esri's stored envelope on every path, so this means a CRS problem, not decoding. | Check the layer CRS and the project CRS. Select the feature, then Run tests → Sea code. |
+| **Table registered as versioned but delta tables not visible to your user** | `_EVW` is read directly. The result is correct but slower. | Ask for SELECT on `A<n>` / `D<n>`, or accept the speed. |
+| **`SDE.GDB_ITEMS` not readable** | The layer loads without descriptions; the log says why. | `GRANT SELECT ON SDE.GDB_ITEMS` (and `SDE.SDE_XML_DOC<n>` for XML storage). |
+| **Same code with different meanings per subtype** | No Value Map on that field (it would be wrong for some features). | Use the *Scheme* tab, or a layer with `stdesc='1'` for `<FIELD>_DESC` fields. |
+| **GROUP BY with columns that are not grouped** (ORA-00979 in Oracle) | Plain table columns are read per feature, and the SQL Oracle runs leaves them out. | Nothing. Computed columns that are not grouped must still be aggregated (`MAX(...)`). |
+| **Query SQL returns duplicate keys** | Fast mode keeps one SQL row per key, so the feature gets one of them and the others are dropped. In computed-shape mode the feature id falls back to the row number. | Make the SQL return one row per key (GROUP BY or DISTINCT). |
+| **Query layer filter uses an SQL column with Oracle functions** | That part is QGIS expression syntax (it runs on your PC). `NVL(L,0) > 1` fails; `coalesce("L",0) > 1` works. | Use QGIS functions in parts that use the SQL's columns. |
+| **Rule uses `@map_scale` on a query layer** | Tested once per SQL row at each scale (fast). | Nothing. In the layer filter use plain SQL; `@map_scale` is not allowed there. |
+| **More than 5,000 keys / names pass a filter** | Rows are read and dropped on your PC before decoding; the count is done by reading. | Narrow the SQL, or accept slower first draws at small scales. |
+| **Saved project opened on a PC without the connection** | The layer can't connect; the ST_Geometry log says why. | Create the connection with the **same name**, or use *Change source*. |
+| **Credentials not saved** | Asked once per QGIS session for each connection. | Expected. Save them in a QGIS auth config if you prefer. |
+| **Change source to the same connection** (From = To) | Adds the fixed options (versioned view, descriptions) to layers that lack them (moved by 1.8, or older). Nothing else changes. | Use it as a repair. |
+| **Owner differs only in case** (`gis` ↔ `GIS`) | Follows the target's case automatically, also inside query SQL. | Check *New owner* before *Check*. |
+| **PostgreSQL SQL layer from QGIS DB Manager** | The `_uid_` wrapper is removed and the key column (`gid`, `id`, …) becomes Esri's row id. | If the key isn't one of those names, fix it with *Edit...*. |
+| **SQL with `ROWNUM`, `DECODE`, `CONNECT BY`, `(+)`, `DUAL`** (to PostgreSQL) or **`::`, `ILIKE`, `ST_DWithin`** (to Oracle) | Check fails with the reason. | *Edit...* → rewrite the SQL in the target's syntax → *Check*. |
+| **Geometry column named differently** in the two databases (`geom` ↔ `SHAPE`) | Renamed inside the translated SQL. | Check the translated SQL in *Edit...* if the SQL uses more than one table's shape. |
+| **Old database not reachable** during *Change source* | Style, labels, aliases and widgets are still kept. Columns of the old layer can't be compared. | Check the moved layers' styles once. |
+| **Field names change case** (Oracle `NAME` ↔ PostgreSQL `name`) | Aliases and form widgets are moved. Expressions in styles and labels that quote the old case (`"NAME"`) may need updating. | Look at styles and labels after a move. |
+| **A Check result edited and then From / To changed** | The edits are cleared (they named tables of the old target). | Edit again after choosing the new target. |
+
+---
+
+## 25. Things to check in your project
+
+**Once per PC / profile**
+- [ ] The plugin version in *Plugins → Installed* is the one you installed, with no "older copy still active" message. Otherwise restart QGIS.
+- [ ] The connection names match the ones the project uses (QGIS Oracle connection, or `st_geometry_connections.json` in the profile folder).
+- [ ] *Run tests* on one large table of each database: all lines are **OK** or **INFO**. Read every **WARNING** and **PROBLEM** line (§23).
+
+**Per database (ask the DBA if a test fails)**
+- [ ] Esri's `extproc` is working: the *Esri ST functions* test is OK.
+- [ ] SELECT on `SDE.GDB_ITEMS` for domains, on `SDE.TABLE_REGISTRY` and `SDE.LAYERS` for keys and extents, and on `A<n>` / `D<n>` for the fast versioned read.
+- [ ] Table statistics are up to date (the row estimate used to choose between index and scan comes from them).
+- [ ] An index on columns that query layers group or join by (e.g. `NAME`) when the 5,000-value IN list is used.
+- [ ] The DBA accepts up to *Parallel sessions* (default 4) sessions per drawing layer.
+
+**Per layer**
+- [ ] The layer name ends with **EVW** for versioned tables (otherwise it's reading the base table, which misses uncompressed edits).
+- [ ] Domain fields show descriptions in the attribute table.
+- [ ] The CRS is right, and the layer sits where ArcGIS shows it.
+- [ ] Large layers have scale-dependent visibility, or *Simplify on provider side* ticked with a sensible *maximum scale* (§15).
+- [ ] Styles that depend on exact geometry (`$area`, geometry generators) are not used at scales where the fast overview is active (§7).
+- [ ] Query layers: the feature count is what you expect, and SQL columns have values. Remember to refresh them after the data changes (§11).
+
+**After Change source**
+- [ ] Every row was OK or WARNING. Read each WARNING (missing columns).
+- [ ] Open the attribute table of a few moved layers; style, labels, filters and forms look as before.
+- [ ] Layers moved by version 1.8 (or older) have the fixed options. If not, run *Change source* with From = To as a repair.
+- [ ] Expressions that quote field names in another case (Oracle ↔ PostgreSQL) still work.
+- [ ] **Save the project** (*Undo* is only kept until QGIS closes).
