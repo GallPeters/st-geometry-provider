@@ -620,11 +620,150 @@ def _pg_validate(l, to, u):
     return src, OK, ""
 
 
+# ------------------------------------------------------------------ domain codes <-> descriptions
+DESC_PARAM = "stdescvals"          # fields of an ST Geometry layer whose values are descriptions (no value maps)
+
+
+def domain_fields(layers):
+    """{FIELD: [layer names]} of the domain / subtype fields the plugin already knows (loaded ST Geometry layers)."""
+    out = {}
+    for l in layers:
+        info = getattr(getattr(l, "dataProvider", lambda: None)(), "_dom_info", None) or []
+        flds = l.fields()
+        for d in info:
+            try:
+                n = flds.at(d.src).name().upper() if d.src < flds.count() else None
+            except Exception:
+                n = None
+            if n:
+                out.setdefault(n, [])
+                if l.name() not in out[n]:
+                    out[n].append(l.name())
+    return out
+
+
+def _layer_model(l, src, to_conn, tconn, ctx):
+    """The domain model for a layer: from its own geodatabase (ST Geometry layer) or the target's."""
+    from . import domains as DOM, domconv as DC
+    if _provider(l) == PROVIDER_KEY:
+        u = QgsDataSourceUri(l.source())
+        ck = conn_of(l.source())
+        conn = ctx["conns"].get(ck)
+        if conn is None:
+            conn = B.get_backend(u).acquire()
+            ctx["conns"][ck] = conn
+            ctx["close"].append(conn)
+    elif not is_pg(to_conn) and tconn is not None:
+        u, ck, conn = QgsDataSourceUri(src), tuple(to_conn), tconn
+    else:
+        return None
+    owner, table = u.schema().strip('"'), u.table().strip('"')
+    if not table or table.startswith("("):
+        return None
+    key = (ck, owner.upper(), table.upper())
+    if key not in ctx["models"]:
+        raw = DOM.read_model(conn, owner, table)
+        ctx["models"][key] = DC.Model(raw) if raw else None
+    return ctx["models"][key]
+
+
+def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
+    """Codes <-> descriptions for one checked layer: its filter / query SQL in the new source (checked again
+    on the target), and a preview of its style. Keeps the plan in domains['plans']."""
+    from . import domconv as DC
+    if st == FAIL or not src:
+        return src, st, why
+    try:
+        model = _layer_model(l, src, to_conn, tconn, ctx)
+    except Exception as e:
+        return src, (WARN if st == OK else st), _join(why, "domains not read: %s" % _first_line(e, 120))
+    if model is None:
+        return src, st, why
+    for f in model.fields:
+        domains["found"].setdefault(f, [])
+        if l.name() not in domains["found"][f]:
+            domains["found"][f].append(l.name())
+        if f == model.sub:
+            domains["subtype"].add(f)
+    lf = [f.name() for f in l.fields()]
+    # every ticked field of the table: a query layer's SQL uses table columns the layer does not show
+    conv = DC.Converter(model, domains.get("fields", ()), domains.get("dir", DC.C2D), lf)
+    if not conv.fields:
+        return src, st, why
+    n, warns = 0, []
+    u = QgsDataSourceUri(src)
+    if not edited:                                     # values typed in Edit... are final
+        sql_changed = False
+        if u.sql():
+            new, k, w = conv.text(u.sql(), sql=True)
+            n, warns, sql_changed = n + k, warns + w, sql_changed or bool(k)
+            if k:
+                u.setSql(new)
+        if u.hasParam("stquery") and u.param("stquery"):
+            new, k, w = conv.text(QF.decode(u.param("stquery")), sql=True)
+            n, warns = n + k, warns + w
+            if k:
+                u.removeParam("stquery")
+                u.setParam("stquery", QF.encode(new))
+                sql_changed = True
+        if u.table().startswith("("):
+            new, k, w = conv.text(u.table()[1:-1], sql=True)
+            n, warns = n + k, warns + w
+            if k:
+                u.setDataSource(u.schema(), "(%s)" % new, u.geometryColumn(), u.sql(), u.keyColumn())
+                sql_changed = True
+    if provider_of(src) == PROVIDER_KEY:              # value maps only where the field keeps codes
+        cur = set(x for x in (u.param(DESC_PARAM).split(",") if u.hasParam(DESC_PARAM) else []) if x)
+        cur = (cur | conv.fields) if conv.dir == DC.C2D else (cur - conv.fields)
+        u.removeParam(DESC_PARAM)
+        if cur:
+            u.setParam(DESC_PARAM, ",".join(sorted(cur)))
+    new_src = u.uri(False)
+    if not edited and new_src != src and sql_changed:
+        new_src, st2, why2 = (_pg_validate(l, to_conn, QgsDataSourceUri(new_src)) if is_pg(to_conn)
+                              else _st_validate(tconn, l, new_src))
+        if st2 == FAIL:
+            return new_src, FAIL, "after domain values: " + why2
+    try:
+        k, w, rules = DC.preview(l, conv)
+        n, warns = n + k, warns + w
+        if rules:
+            warns.append("categorized style becomes rule-based (codes mean different things per subtype)")
+    except Exception as e:
+        warns.append("style not read: %s" % _first_line(e, 100))
+    domains["plans"][l.id()] = conv
+    note = "domains: %d value(s) changed" % n
+    if warns:
+        note += " - check: " + "; ".join(DC.dedupe(warns))
+        if st == OK:
+            st = WARN
+    return new_src, st, _join(why, note)
+
+
+def _join(a, b):
+    return "%s; %s" % (a, b) if a else b
+
+
 # ------------------------------------------------------------------ check / apply / undo
-def check(layers, to_conn, mapping, from_conn=None, edits=None):
+def check(layers, to_conn, mapping, from_conn=None, edits=None, domains=None):
     """-> [(layer, new source, status, reason)] - nothing is changed. edits: {layer id: {table, sql, filter}}
-    typed in the results (they replace what was found or translated)."""
+    typed in the results (they replace what was found or translated). domains: {"dir": "c2d" | "d2c",
+    "fields": [FIELD, ...]} - filled with "plans" (for apply), "found" {FIELD: [layer names]} and "subtype"."""
     edits = edits or {}
+    if domains is not None:
+        domains["plans"], domains["found"], domains["subtype"] = {}, {}, set()
+    ctx = {"conns": {}, "close": [], "models": {}}
+    try:
+        return _check(layers, to_conn, mapping, from_conn, edits, domains, ctx)
+    finally:
+        for c in ctx["close"]:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+def _check(layers, to_conn, mapping, from_conn, edits, domains, ctx):
     to_conn = tuple(to_conn)
     if from_conn is None and layers:
         from_conn = conn_of(layers[0].source(), _provider(layers[0]))
@@ -641,6 +780,8 @@ def check(layers, to_conn, mapping, from_conn=None, edits=None):
                     src, st, why = _with_edit(l, to_conn, src, edits[l.id()], None)
                 except Exception as e:
                     st, why = FAIL, _first_line(e)
+            if domains is not None:
+                src, st, why = _domain_step(l, src, st, why, to_conn, None, domains, l.id() in edits, ctx)
             out.append((l, src, st, why))
         return out
     be = B.get_backend(_target_conn_uri(to_conn))
@@ -661,6 +802,8 @@ def check(layers, to_conn, mapping, from_conn=None, edits=None):
                     src, st, why = _with_edit(l, to_conn, src, edits[l.id()], conn)
                 except Exception as e:
                     st, why = FAIL, _first_line(e)
+            if domains is not None:
+                src, st, why = _domain_step(l, src, st, why, to_conn, conn, domains, l.id() in edits, ctx)
             out.append((l, src, st, why))
     finally:
         conn.close()
@@ -745,8 +888,11 @@ def _set(l, src, provider):
     l.setDataSource(src, l.name(), provider, QgsDataProvider.ProviderOptions())
 
 
-def apply(results):
-    """Switch the layers that passed the check. -> (undo list [(layer id, old source, old provider)], results)."""
+def apply(results, domains=None):
+    """Switch the layers that passed the check. -> (undo list [(layer id, old source, old provider, old style
+    or None)], results). domains: the dict check() filled - the layers' styles get the new domain values."""
+    from . import domconv as DC
+    plans = (domains or {}).get("plans") or {}
     undo, done = [], []
     for l, src, status, reason in results:
         if status == FAIL:
@@ -755,11 +901,18 @@ def apply(results):
         old, oldp = l.source(), _provider(l)
         newp = provider_of(src)
         conf, st = _field_conf(l), _style(l)
+        plan = plans.get(l.id())
+        old_xml = DC.style_text(l) if plan is not None else None
         _set(l, src, newp)
         if l.isValid():
-            undo.append((l.id(), old, oldp))
+            undo.append((l.id(), old, oldp, old_xml))
             _restore_conf(l, conf)
             _restore_style(l, st)
+            if plan is not None:
+                try:
+                    DC.apply_style(l, plan)
+                except Exception as e:
+                    reason = _join(reason, "style values not changed: %s" % _first_line(e, 100))
             _after(l)
             done.append((l, src, status, reason or "changed"))
         else:
@@ -793,6 +946,12 @@ def revert(undo):
                 _restore_style(l, st)
             elif st[0] is not None:                       # old source not reachable: its style as it was
                 l.setRenderer(st[0])
+            if len(item) > 3 and item[3]:                 # domain values were changed: the style before
+                try:
+                    from . import domconv as DC
+                    DC.restore_style_text(l, item[3])
+                except Exception:
+                    pass
             _after(l)
             n += 1
     return n

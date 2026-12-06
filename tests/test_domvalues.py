@@ -1,0 +1,174 @@
+"""Change source > Domain values: codes <-> descriptions in filters, query SQL, rules, data-defined properties,
+labels and categorized styles - per subtype where the same code means different things; Undo restores all."""
+import os
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+src = open(os.path.join(HERE, "test_domains.py"), encoding="utf-8").read()
+exec(src.split("P.register_provider()\nB.set_parallel_degree(1)")[0])
+from qgis.core import (QgsProject, QgsDataSourceUri, QgsRuleBasedRenderer, QgsCategorizedSymbolRenderer,
+                       QgsRendererCategory, QgsSymbol, QgsProperty, QgsSymbolLayer, QgsPalLayerSettings,
+                       QgsVectorLayerSimpleLabeling)
+from src import changesource as CS, domconv as DC, queryfields as QF, domains as DOM
+from src.valuemaps import connect_project
+connect_project()
+
+P.register_provider()
+B.set_parallel_degree(1)
+B.set_overview(False)
+B.config_connection_names = lambda: ["DEV", "PROD"]
+B.oracle_connection_names = lambda: []
+
+# LANDUSE 1 = Res-1 (subtype 1 Residential), Com-1 (2 Commercial), Gen-1 (3 Industrial: default domain)
+L1 = ("((\"SUBTYPE\" = 'Residential' AND \"LANDUSE\" = 'Res-1') OR (\"SUBTYPE\" = 'Commercial' AND \"LANDUSE\" = 'Com-1') "
+      "OR ((\"SUBTYPE\" IS NULL OR \"SUBTYPE\" NOT IN ('Residential', 'Commercial')) AND \"LANDUSE\" = 'Gen-1'))")
+
+
+def geom_symbol(l):
+    return QgsSymbol.defaultSymbol(l.geometryType())
+
+
+base = "stcfg='DEV' table=\"GIS\".\"BLDG\" (SHAPE) stdomains='1'"
+la = QgsVectorLayer(base + ' sql="LANDUSE" = 1', "rules", "stgeometry")
+lb = QgsVectorLayer(base, "cat landuse", "stgeometry")
+lc = QgsVectorLayer(base, "cat zone", "stgeometry")
+QSQL = 'SELECT t.OBJECTID, t.NAME FROM "GIS"."BLDG" t WHERE t.ZONE IN (\'A\', \'B\')'
+lq = QgsVectorLayer(base + " stquery='%s'" % QF.encode(QSQL), "query", "stgeometry")
+for l in (la, lb, lc, lq):
+    QgsProject.instance().addMapLayer(l)
+
+root = QgsRuleBasedRenderer.Rule(None)
+r1 = QgsRuleBasedRenderer.Rule(geom_symbol(la), 0, 0, '"LANDUSE" = 1', "landuse 1")
+r2 = QgsRuleBasedRenderer.Rule(geom_symbol(la), 0, 0, '"SUBTYPE" IN (2, 3) AND "ZONE" <> \'A\'', "other")
+r3 = QgsRuleBasedRenderer.Rule(geom_symbol(la), 0, 0, '"LANDUSE" > 1', "order")
+for r in (r1, r2, r3):
+    root.appendChild(r)
+la.setRenderer(QgsRuleBasedRenderer(root))
+sym = la.renderer().rootRule().children()[0].symbol()
+sym.symbolLayer(0).setDataDefinedProperty(QgsSymbolLayer.Property.FillColor if hasattr(QgsSymbolLayer, "Property")
+                                          else QgsSymbolLayer.PropertyFillColor,
+                                          QgsProperty.fromExpression("CASE WHEN \"SUBTYPE\" = 2 THEN 'red' ELSE 'blue' END"))
+pal = QgsPalLayerSettings()
+pal.fieldName = "CASE WHEN \"ZONE\" = 'A' THEN 'zone a' END"
+pal.isExpression = True
+la.setLabeling(QgsVectorLayerSimpleLabeling(pal))
+la.setLabelsEnabled(True)
+lb.setRenderer(QgsCategorizedSymbolRenderer("LANDUSE", [QgsRendererCategory(1, geom_symbol(lb), "one"),
+                                                       QgsRendererCategory(2, geom_symbol(lb), "two")]))
+lc.setRenderer(QgsCategorizedSymbolRenderer("ZONE", [QgsRendererCategory("A", geom_symbol(lc), "A"),
+                                                     QgsRendererCategory("B", geom_symbol(lc), "B")]))
+check("value maps on the dev layer (codes kept there): ZONE",
+      lc.editorWidgetSetup(lc.fields().indexOf("ZONE")).type() == "ValueMap")
+known = CS.domain_fields([la, lb, lc])
+check("domain fields known before Check (loaded layers)", {"LANDUSE", "ZONE", "SUBTYPE"} <= set(known), str(known))
+
+# ---- the rewrite itself (unit)
+raw = DOM.read_model(la.dataProvider()._backend.acquire(), "GIS", "BLDG")
+m = DC.Model(raw)
+conv = DC.Converter(m, ["LANDUSE", "SUBTYPE", "ZONE"], DC.C2D, [f.name() for f in la.fields()])
+t, n, w = conv.text('"LANDUSE" = 1')
+check("code -> description per subtype (default domain for others)", t == L1 and n == 1, t)
+t, n, w = conv.text('"ZONE" = \'A\' AND "SUBTYPE" = 3')
+check("one domain for every subtype -> plain value; subtype -> its name",
+      t == "\"ZONE\" = 'Zone A' AND \"SUBTYPE\" = 'Industrial'", t)
+t, n, w = conv.text('"LANDUSE" > 1')
+check("ordered comparison: not changed, reported", t == '"LANDUSE" > 1' and w, str(w))
+t, n, w = conv.text("t.LANDUSE IN (1, 9)", sql=True)
+check("SQL: code without a description stays the code (text column: '9')", "'9'" in t and "t.SUBTYPE = 'Residential'" in t, t)
+t, n, w = conv.text('"LANDUSE" IN (1, 9)')
+check("expression: code without a description stays a number", "'Res-1', 9)" in t, t)
+back = DC.Converter(m, ["LANDUSE", "SUBTYPE", "ZONE"], DC.D2C)
+t, n, w = back.text("\"LANDUSE\" = 'Com-2' OR \"SUBTYPE\" = 'Commercial'")
+check("description -> code (back)", t == '("SUBTYPE" = 2 AND "LANDUSE" = 2) OR "SUBTYPE" = 2', t)
+t, n, w = back.text("\"LANDUSE\" <> 'Gen-1'")
+check("<> description -> per subtype, rows of other subtypes kept",
+      t == '(("SUBTYPE" IN (1, 2) AND "LANDUSE" IS NOT NULL) OR (("SUBTYPE" IS NULL OR "SUBTYPE" NOT IN (1, 2)) '
+           'AND "LANDUSE" <> 1))', t)
+
+# ---- Check: dev (codes) -> prod (descriptions)
+dom = {"dir": DC.C2D, "fields": ["LANDUSE", "SUBTYPE", "ZONE"]}
+cres = CS.check([la, lb, lc, lq], ("cfg", "PROD"), {}, ("cfg", "DEV"), None, dom)
+by = {r[0].id(): r for r in cres}
+ua = QgsDataSourceUri(by[la.id()][1])
+check("Check: layer filter (Oracle SQL) rewritten", ua.sql() == L1, ua.sql())
+check("Check: fields whose values are descriptions saved in the source",
+      ua.param("stdescvals") == "LANDUSE,SUBTYPE,ZONE", ua.param("stdescvals"))
+check("Check: status / reason name the domain changes and what was not changed",
+      by[la.id()][2] == CS.WARN and "domains:" in by[la.id()][3] and "LANDUSE\" >" in by[la.id()][3], by[la.id()][3])
+uq = QgsDataSourceUri(by[lq.id()][1])
+qs = QF.decode(uq.param("stquery"))
+check("Check: query layer SQL rewritten", "t.ZONE IN ('Zone A', 'Zone B')" in qs, qs)
+check("Check: domain fields found (subtype marked)", {"LANDUSE", "ZONE", "SUBTYPE"} <= set(dom["found"])
+      and dom["subtype"] == {"SUBTYPE"}, str(dom["found"]))
+check("Check: a categorized style with codes that differ per subtype is reported",
+      "rule-based" in by[lb.id()][3], by[lb.id()][3])
+check("Check changes nothing", la.subsetString() == '"LANDUSE" = 1'
+      and la.renderer().rootRule().children()[0].filterExpression() == '"LANDUSE" = 1')
+
+# ---- Change
+undo, done = CS.apply(cres, dom)
+check("Change: all moved", len(undo) == 4 and all(QgsDataSourceUri(l.source()).param("stcfg") == "PROD"
+                                                  for l in (la, lb, lc, lq)), str([d[2:] for d in done]))
+rules = [r.filterExpression() for r in la.renderer().rootRule().children()]
+check("rule filters rewritten (ordered comparison kept)",
+      rules == [L1, "\"SUBTYPE\" IN ('Commercial', 'Industrial') AND \"ZONE\" <> 'Zone A'", '"LANDUSE" > 1'], str(rules))
+s0 = la.renderer().rootRule().children()[0].symbol().symbolLayer(0)
+dd = [p.expressionString() for p in [s0.dataDefinedProperties().property(k) for k in s0.dataDefinedProperties().propertyKeys()]]
+check("data-defined property rewritten", any("\"SUBTYPE\" = 'Commercial'" in e for e in dd), str(dd))
+check("label expression rewritten", "\"ZONE\" = 'Zone A'" in la.labeling().settings().fieldName,
+      la.labeling().settings().fieldName)
+check("categorized on a field with per-subtype meanings -> rule-based with exact rules",
+      isinstance(lb.renderer(), QgsRuleBasedRenderer)
+      and [r.filterExpression() for r in lb.renderer().rootRule().children()][0] == L1,
+      str(type(lb.renderer())) + str([r.filterExpression() for r in lb.renderer().rootRule().children()]
+                                     if isinstance(lb.renderer(), QgsRuleBasedRenderer) else ""))
+cats = [c.value() for c in lc.renderer().categories()] if isinstance(lc.renderer(), QgsCategorizedSymbolRenderer) else None
+check("categorized on a field with one domain -> categories get the descriptions", cats == ["Zone A", "Zone B"], str(cats))
+check("no value maps where the values are descriptions",
+      lc.editorWidgetSetup(lc.fields().indexOf("ZONE")).type() != "ValueMap"
+      and lc.editorWidgetSetup(lc.fields().indexOf("SUBTYPE")).type() != "ValueMap")
+
+# ---- Undo
+CS.revert(undo)
+check("Undo: back on DEV, filter and rules as before",
+      QgsDataSourceUri(la.source()).param("stcfg") == "DEV" and la.subsetString() == '"LANDUSE" = 1'
+      and [r.filterExpression() for r in la.renderer().rootRule().children()][0] == '"LANDUSE" = 1')
+check("Undo: categorized style back", isinstance(lb.renderer(), QgsCategorizedSymbolRenderer)
+      and [c.value() for c in lb.renderer().categories()] == [1, 2])
+check("Undo: value maps back on the dev layer", lc.editorWidgetSetup(lc.fields().indexOf("ZONE")).type() == "ValueMap")
+
+# ---- nothing ticked: Change source as before (no domain work)
+d0 = {"dir": DC.C2D, "fields": []}
+r0 = CS.check([la], ("cfg", "PROD"), {}, ("cfg", "DEV"), None, d0)
+check("no ticked field: filter unchanged, list still filled", QgsDataSourceUri(r0[0][1]).sql() == '"LANDUSE" = 1'
+      and "LANDUSE" in d0["found"] and not d0["plans"])
+
+# ---- the dialog
+import src.dialog as DL
+DL.show_text = lambda *a: None
+dlg = DL.AddLayerDialog(None)
+dlg.tabs.setCurrentIndex(DL.SOURCE_TAB if hasattr(DL, "SOURCE_TAB") else 2)
+dlg.cs_refresh()
+i = DL.AddLayerDialog.cs_find(dlg.cs_from, ("cfg", "DEV"))
+dlg.cs_from.setCurrentIndex(i)
+dlg.cs_to.setCurrentIndex(DL.AddLayerDialog.cs_find(dlg.cs_to, ("cfg", "PROD")))
+check("tab: domain fields listed from the loaded layers", {"LANDUSE", "ZONE"} <= set(dlg.cs_dom.keys()),
+      str(dlg.cs_dom.keys()))
+dlg._cs_dom_toggle()
+check("tab: Select all ticks every field", set(dlg.cs_dom.ticked()) == set(dlg.cs_dom.keys()),
+      dlg.cs_dom.lineEdit().text())
+r = dlg.cs_check()
+row = {it.data(0, dlg._CS_ROLE): it.text(3) for it in dlg._cs_items()}
+check("tab: Check shows the domain changes, subtype marked in the list",
+      "domains:" in row.get(la.id(), "") and any("(subtype)" in dlg.cs_dom.model().item(k).text()
+                                                 for k in range(dlg.cs_dom.model().rowCount())), row.get(la.id()))
+dlg.cs_apply()
+check("tab: Change rewrites the rules", la.renderer().rootRule().children()[0].filterExpression() == L1)
+dlg.cs_undo()
+check("tab: Undo", la.renderer().rootRule().children()[0].filterExpression() == '"LANDUSE" = 1')
+dlg._cs_dom_toggle()
+check("tab: Clear all", not dlg.cs_dom.ticked())
+
+print("\n%d/%d passed" % (sum(1 for x in res if x), len(res)))

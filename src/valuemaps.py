@@ -39,9 +39,13 @@ def apply_value_maps(layer):
             return 0                                       # descriptions option off for this layer
         info = layer_domains(layer)
         fields = layer.fields()
+        # fields whose values are descriptions on this database (Change source > domain values): no value map
+        desc = set(x.upper() for x in (u.param("stdescvals").split(",") if u.hasParam("stdescvals") else []) if x)
         n = 0
         for d in info:
             if not d.valuemap or d.src >= fields.count():
+                continue
+            if fields.at(d.src).name().upper() in desc:
                 continue
             idx = d.src                                    # raw column index == field index
             current = layer.editorWidgetSetup(idx).type()

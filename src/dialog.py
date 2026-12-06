@@ -198,6 +198,78 @@ def edit_query(layer, parent=None):
         QMessageBox.warning(parent, "Edit query", err)
 
 
+class CheckCombo(QComboBox):
+    """Drop-down list of tick boxes that stays open while items are ticked; shows "n of m ticked"."""
+
+    def __init__(self, parent=None, empty="none"):
+        super().__init__(parent)
+        from qgis.PyQt.QtGui import QStandardItemModel
+        self.setModel(QStandardItemModel(self))
+        self.setEditable(True)
+        self.lineEdit().setReadOnly(True)
+        self._empty = empty
+        self._keep = False
+        self.view().pressed.connect(self._toggle)
+        for sig in (self.currentIndexChanged, self.activated):     # Qt writes the item's text: show the count
+            sig.connect(lambda *_: QTimer.singleShot(0, self._sync))
+        self.changed = None                           # callback after a tick changes
+
+    _ON = C.qenum(Qt, "CheckState", "Checked")
+    _OFF = C.qenum(Qt, "CheckState", "Unchecked")
+
+    def set_items(self, items, ticked=()):
+        """items: [(key, text)]; ticked: keys ticked."""
+        from qgis.PyQt.QtGui import QStandardItem
+        m = self.model()
+        m.clear()
+        flags = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable") | C.qenum(Qt, "ItemFlag", "ItemIsEnabled")
+        for key, text in items:
+            it = QStandardItem(text)
+            it.setFlags(flags)
+            it.setData(key, C.qenum(Qt, "ItemDataRole", "UserRole"))
+            it.setCheckState(self._ON if key in ticked else self._OFF)
+            m.appendRow(it)
+        self._sync()
+
+    def keys(self):
+        role = C.qenum(Qt, "ItemDataRole", "UserRole")
+        return [self.model().item(i).data(role) for i in range(self.model().rowCount())]
+
+    def ticked(self):
+        role = C.qenum(Qt, "ItemDataRole", "UserRole")
+        m = self.model()
+        return [m.item(i).data(role) for i in range(m.rowCount()) if m.item(i).checkState() == self._ON]
+
+    def set_ticked(self, keys):
+        role = C.qenum(Qt, "ItemDataRole", "UserRole")
+        m = self.model()
+        for i in range(m.rowCount()):
+            m.item(i).setCheckState(self._ON if m.item(i).data(role) in keys else self._OFF)
+        self._sync()
+        if self.changed:
+            self.changed()
+
+    def _toggle(self, index):
+        it = self.model().itemFromIndex(index)
+        if it is None:
+            return
+        it.setCheckState(self._OFF if it.checkState() == self._ON else self._ON)
+        self._keep = True
+        self._sync()
+        if self.changed:
+            self.changed()
+
+    def hidePopup(self):
+        if self._keep:
+            self._keep = False
+            return
+        super().hidePopup()
+
+    def _sync(self):
+        n, t = self.model().rowCount(), len(self.ticked())
+        self.lineEdit().setText(self._empty if not n else "%d of %d ticked" % (t, n))
+
+
 class AddLayerDialog(QDialog):
     """Three tabs: Layers (list + add, with the options fixed when a layer is added), General settings
     (applied at once to every ST Geometry layer in the project) and Scheme (feature classes, fields,
@@ -275,6 +347,13 @@ class AddLayerDialog(QDialog):
         "btn_cs_edit": "Change the selected layer's table, query SQL or filter on the new connection by hand "
                        "(also: double-click a row) - then press Check again to test it.",
         "btn_cs_all": "One click ticks all layers; when all are ticked, a click unticks them all.",
+        "cs_dom_dir": "Domain values: the new database keeps descriptions where this one keeps codes, or the "
+                      "other way round. The ticked fields' values in filters, query SQL, rules, labels and "
+                      "data-defined properties are changed with the layers.",
+        "cs_dom": "Fields with a domain (or the subtype field) in the layers. Tick the fields whose values "
+                  "the new database keeps the other way (code / description). Filled from the loaded layers "
+                  "and by Check.",
+        "btn_cs_dom_all": "Tick all domain fields; when all are ticked, untick them all.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
         "sch_items": "Feature classes, tables and domains. Click one to see its details.",
@@ -384,6 +463,21 @@ class AddLayerDialog(QDialog):
         self.cs_owners.horizontalHeader().setStretchLastSection(True)
         self.cs_owners.setMaximumHeight(110)
         lay.addWidget(self.cs_owners)
+        drow = QHBoxLayout()
+        self.cs_dom_dir = QComboBox()
+        self.cs_dom_dir.addItem("Codes -> descriptions", "c2d")
+        self.cs_dom_dir.addItem("Descriptions -> codes", "d2c")
+        drow.addWidget(self._label("Domain values:", "cs_dom_dir"))
+        drow.addWidget(self.cs_dom_dir)
+        self.cs_dom = CheckCombo(w, "no domain fields (press Check)")
+        self.cs_dom.changed = self._cs_invalidate
+        drow.addWidget(self.cs_dom, 1)
+        self.btn_cs_dom_all = QPushButton("Select / Clear all")
+        self.btn_cs_dom_all.clicked.connect(self._cs_dom_toggle)
+        drow.addWidget(self.btn_cs_dom_all)
+        lay.addLayout(drow)
+        self._cs_domains = None                      # the dict the last Check filled (plans for Change)
+        self.cs_dom_dir.currentIndexChanged.connect(self._cs_invalidate)
         self.cs_result = QTreeWidget()
         self.cs_result.setHeaderLabels(["", "Layer", "Table", "Result"])
         self.cs_result.setRootIsDecorated(False)
@@ -460,9 +554,32 @@ class AddLayerDialog(QDialog):
         d = self.cs_from.currentData()                 # Qt may hand the (kind, name) pair back as a list
         return CS.connections_in_project().get(tuple(d) if d else None, [])
 
+    def _cs_dom_fill(self, found=None, subtype=()):
+        """The domain field list: fields of the loaded layers (and what Check found); ticks kept."""
+        from . import changesource as CS
+        layers = self._cs_layers()
+        known = CS.domain_fields(layers)
+        for f, names in (found or {}).items():
+            lst = known.setdefault(f, [])
+            lst.extend(n for n in names if n not in lst)
+        ticked = set(self.cs_dom.ticked())
+        items = [(f, "%s%s - %d layer%s" % (f, " (subtype)" if f in subtype else "", len(n), "" if len(n) == 1 else "s"))
+                 for f, n in sorted(known.items())]
+        self.cs_dom.set_items(items, ticked)
+        self.btn_cs_dom_all.setEnabled(bool(items))
+
+    def _cs_dom_toggle(self):
+        keys = self.cs_dom.keys()
+        self.cs_dom.set_ticked([] if keys and set(self.cs_dom.ticked()) == set(keys) else keys)
+
+    def _cs_dom_request(self):
+        """{"dir", "fields"} for check(); fields empty: only fill the list."""
+        return {"dir": self.cs_dom_dir.currentData() or "c2d", "fields": list(self.cs_dom.ticked())}
+
     def _cs_from_changed(self, *_):
         from . import changesource as CS
         self._cs_edits, self._cs_last = {}, {}
+        self._cs_dom_fill()
         self.cs_owners.blockSignals(True)
         self.cs_owners.setRowCount(0)
         for o in CS.owners(self._cs_layers()):
@@ -619,15 +736,18 @@ class AddLayerDialog(QDialog):
             self.status.setText("Tick at least one layer.")
             return None
         if (to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items())
-                and not any(CS.needs_fixed(l) for l in layers)):
+                and not any(CS.needs_fixed(l) for l in layers) and not self.cs_dom.ticked()):
             self.status.setText("From and To are the same.")
             return None                                # (same connection: still refreshes the fixed options)
         try:
             with _Busy():
-                res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from), self._cs_edits)
+                dom = self._cs_dom_request()
+                res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from), self._cs_edits, dom)
         except Exception as e:
             self.status.setText("Check failed: %s" % str(e).splitlines()[0][:200])
             return None
+        self._cs_domains = dom
+        self._cs_dom_fill(dom.get("found"), dom.get("subtype", ()))
         self._cs_last = {r[0].id(): r[1] for r in res}
         self._cs_show(res)
         self._cs_checked = res
@@ -641,7 +761,7 @@ class AddLayerDialog(QDialog):
         if not self._cs_checked:
             return None
         with _Busy():
-            undo, res = CS.apply(self._cs_checked)
+            undo, res = CS.apply(self._cs_checked, self._cs_domains)
         self._cs_undo = undo
         self._cs_checked = None
         self._cs_show(res)

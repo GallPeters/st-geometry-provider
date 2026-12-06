@@ -389,6 +389,7 @@ def build(cols, field_dom, sub_field, subtypes, sub_dom, domains):
 
 
 DIAG = {}          # "OWNER.TABLE" -> what happened (used by Run tests and the log)
+RAW = {}           # "OWNER.TABLE" -> (field_dom, sub_field, subtypes, sub_dom, domains) last read
 
 _XML_EXPR = ("XMLSERIALIZE(CONTENT i.definition AS CLOB)", "i.definition.getClobVal()", "i.definition")
 
@@ -875,6 +876,7 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
                 elif xml_text is not None and _root_tag(xml_text)[0]:
                     trace.append("domain item %s is <%s>, not a coded-value domain - skipped"
                                  % (name, _root_tag(xml_text)[0]))
+        RAW[label] = (field_dom, sub_field, subtypes, sub_dom, domains)
         result = build(cols, field_dom, sub_field, subtypes, sub_dom, domains)
         lost = [n for n in wanted if n not in domains]
         if lost:
@@ -892,3 +894,12 @@ def load(conn, owner, table, cols, cache_key=None, log=None):
     if cache_key is not None:
         _CACHE[cache_key] = result
     return result
+
+
+def read_model(conn, owner, table):
+    """The geodatabase's raw domain model of OWNER.TABLE, read now from SDE.GDB_ITEMS (no cache):
+    (field_dom, sub_field, subtypes, sub_dom, domains), or None when the feature class is not found."""
+    label = ("%s.%s" % (owner, table)).upper()
+    RAW.pop(label, None)
+    load(conn, owner, table, [], cache_key=None)
+    return RAW.get(label)
