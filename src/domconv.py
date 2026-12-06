@@ -289,6 +289,13 @@ class Converter(object):
             return prefix + ('"%s"' % s if quoted else s)
 
         reps, warns, count = [], [], 0
+
+        def add(a, b, new):
+            if new == text[a:b]:                   # already the new value (e.g. checked twice)
+                return 0
+            reps.append((a, b, new))
+            return 1
+
         i = 0
         while i < n:
             r = ref_at(i)
@@ -311,8 +318,7 @@ class Converter(object):
                         if new is None:
                             warns.append(w)
                         else:
-                            reps.append((T[i].start, T[li[1] - 1].end, new))
-                            count += 1
+                            count += add(T[i].start, T[li[1] - 1].end, new)
                         i = li[1]
                         continue
                     warns.append("%s %s %s...: not a plain value, not changed" % (ref, T[j].text,
@@ -341,8 +347,7 @@ class Converter(object):
                         if new is None:
                             warns.append(w)
                         else:
-                            reps.append((T[i].start, T[k].end, new))
-                            count += 1
+                            count += add(T[i].start, T[k].end, new)
                         i = k + 1
                         continue
                     warns.append("%s IN (...): not plain values, not changed" % ref)
@@ -365,8 +370,7 @@ class Converter(object):
                     if new is None:
                         warns.append(w)
                     else:
-                        reps.append((T[i].start, T[r[1] - 1].end, new))
-                        count += 1
+                        count += add(T[i].start, T[r[1] - 1].end, new)
                     i = r[1]
                     continue
             i += 1

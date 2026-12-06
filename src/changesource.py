@@ -673,9 +673,14 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     from . import domconv as DC
     if st == FAIL or not src:
         return src, st, why
+    ticked = bool(domains.get("fields"))
+    if not ticked and _provider(l) == PROVIDER_KEY:
+        return src, st, why                            # nothing to change; its fields are listed already
     try:
         model = _layer_model(l, src, to_conn, tconn, ctx)
     except Exception as e:
+        if not ticked:                                 # only listing fields: a plain move is not affected
+            return src, st, why
         return src, (WARN if st == OK else st), _join(why, "domains not read: %s" % _first_line(e, 120))
     if model is None:
         return src, st, why

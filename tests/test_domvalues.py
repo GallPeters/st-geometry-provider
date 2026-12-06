@@ -142,8 +142,16 @@ check("Undo: value maps back on the dev layer", lc.editorWidgetSetup(lc.fields()
 # ---- nothing ticked: Change source as before (no domain work)
 d0 = {"dir": DC.C2D, "fields": []}
 r0 = CS.check([la], ("cfg", "PROD"), {}, ("cfg", "DEV"), None, d0)
-check("no ticked field: filter unchanged, list still filled", QgsDataSourceUri(r0[0][1]).sql() == '"LANDUSE" = 1'
-      and "LANDUSE" in d0["found"] and not d0["plans"])
+check("no ticked field: a plain move (filter unchanged, no domain reads, status as before)",
+      QgsDataSourceUri(r0[0][1]).sql() == '"LANDUSE" = 1' and not d0["plans"] and "domains" not in r0[0][3], r0[0][3])
+GDB_ITEMS_MISSING = True
+r1 = CS.check([la], ("cfg", "PROD"), {}, ("cfg", "DEV"), None, {"dir": DC.C2D, "fields": []})
+r2 = CS.check([la], ("cfg", "PROD"), {}, ("cfg", "DEV"), None, {"dir": DC.C2D, "fields": ["LANDUSE"]})
+GDB_ITEMS_MISSING = False
+check("SDE.GDB_ITEMS not readable: plain move unaffected; ticked fields -> WARNING with the reason",
+      "domains" not in r1[0][3] and r2[0][2] == CS.WARN and "domains not read" in r2[0][3], "%s | %s" % (r1[0][3], r2[0][3]))
+t, n, w = conv.text(L1)
+check("values already converted: nothing counted, text unchanged", t == L1 and n == 0, "%d %s" % (n, t))
 
 # ---- the dialog
 import src.dialog as DL
