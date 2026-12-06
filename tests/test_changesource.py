@@ -70,6 +70,23 @@ bad = CS.check(dev, ("cfg", "PROD"), {"GIS": "NOPE"})
 check("table missing on the new connection -> FAILED with the reason, layer not moved",
       all(x[2] == CS.FAIL and "not found" in x[3] for x in bad if x[0] is l1), str([(x[2], x[3]) for x in bad])[:150])
 
+ed = CS.check(dev, ("cfg", "PROD"), {"GIS": "NOPE"},
+              edits={l1.id(): {"table": "GIS3.BLDG"}, lq.id(): {"table": "GIS3.BLDG", "sql": QSQL.replace('"GIS"', "GIS3")}})
+eb = {x[0].id(): x for x in ed}
+ue, uqe = QgsDataSourceUri(eb[l1.id()][1]), QgsDataSourceUri(eb[lq.id()][1])
+check("edited results: a table typed by hand (GIS3.BLDG) replaces the one not found; checked again -> OK",
+      eb[l1.id()][2] == CS.OK and (ue.schema(), ue.table(), ue.geometryColumn()) == ("GIS3", "BLDG", "SHAPE")
+      and ue.sql() == '"HEIGHT" > 10', "%s %s" % (eb[l1.id()][2:], eb[l1.id()][1][-90:]))
+check("edited results: a query layer's SQL typed by hand is the one kept", eb[lq.id()][2] == CS.OK
+      and QF.decode(uqe.param("stquery")) == QSQL.replace('"GIS"', "GIS3"), str(eb[lq.id()][2:]))
+eb = CS.check([l1], ("cfg", "PROD"), {}, edits={l1.id(): {"table": "BLDG"}})[0]
+check("edited results: a table without owner -> FAILED 'write the table as OWNER.TABLE'",
+      eb[2] == CS.FAIL and "OWNER.TABLE" in eb[3], str(eb[2:]))
+eb = CS.check([l1], ("cfg", "PROD"), {}, edits={l1.id(): {"filter": "HEIGHT > 3"}})[0]
+check("edited results: a filter typed by hand", eb[2] == CS.OK and QgsDataSourceUri(eb[1]).sql() == "HEIGHT > 3", str(eb[2:]))
+check("edit window values: table, query SQL, filter of the new source",
+      CS.edit_values(lq, by[lq.id()][1])["query"] and CS.edit_values(lq, by[lq.id()][1])["table"] == "GIS2.BLDG"
+      and CS.edit_values(l1, by[l1.id()][1]) == {"table": "GIS2.BLDG", "sql": "", "filter": '"HEIGHT" > 10', "query": False})
 undo, done = CS.apply(r)
 check("change: same layers (id, name), valid, on PROD / GIS2",
       len(undo) == 2 and all(QgsProject.instance().mapLayer(i) is not None for i in ids)
@@ -145,6 +162,27 @@ check("tab: Change -> layers on PROD, Undo enabled, From list updated",
       QgsDataSourceUri(l1.source()).param("stcfg") == "PROD" and dlg.btn_cs_undo.isEnabled()
       and any("PROD" in dlg.cs_from.itemText(i) for i in range(dlg.cs_from.count())), dlg.status.text())
 dlg.cs_undo()
+dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
+dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
+dlg.cs_owners.item(0, 1).setText("NOPE")
+dlg.cs_check()
+row = next(it for it in dlg._cs_items() if it.text(1) == "buildings")
+failed = row.text(3).startswith("FAILED") and not dlg.btn_cs_apply.isEnabled()
+seen = []
+DL.AddLayerDialog._cs_edit_dialog = lambda self, name, vals: (seen.append(vals), {"table": "GIS3.BLDG", "sql": "", "filter": vals["filter"]})[1]
+dlg.cs_edit(row)
+marked = row.text(3) == "EDITED - press Check" and not dlg.btn_cs_apply.isEnabled()
+dlg.cs_check()
+check("tab: FAILED -> Edit... (prefilled with what Check found) -> EDITED -> Check again -> OK (edited), Change on",
+      failed and marked and seen and seen[0]["table"] == "NOPE.BLDG" and row.text(3) == "OK (edited)"
+      and dlg.btn_cs_apply.isEnabled(), "%s | %s" % (row.text(3), seen[:1]))
+DL.AddLayerDialog._cs_edit_dialog = lambda self, name, vals: {}
+dlg.cs_edit(row)
+dlg.cs_check()
+check("tab: Reset in the edit window -> Check finds the table again (FAILED with NOPE)", row.text(3).startswith("FAILED")
+      and l1.id() not in dlg._cs_edits, row.text(3))
+dlg.cs_owners.item(0, 1).setText("GIS2")
+dlg.cs_check()
 check("tab: Undo -> back on DEV", QgsDataSourceUri(l1.source()).param("stcfg") == "DEV"
       and QgsDataSourceUri(lq.source()).param("stcfg") == "DEV" and not dlg.btn_cs_undo.isEnabled())
 print("\n%d/%d passed" % (sum(res), len(res)))

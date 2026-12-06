@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0
+
+- **Change source: fix the results by hand.** *Edit...* (or double-click a layer in the results) opens what the layer gets on the new connection, prefilled with what *Check* found or translated: the **table** (`OWNER.TABLE` - e.g. a table with another name there), a query layer's **SQL** (as the new database runs it - fix what the translation could not) and the **filter**. Edited layers show *EDITED - press Check*; *Change* stays off until *Check* runs again, and that Check tests your values (result marked *(edited)*). *Reset* in the edit window forgets the edits of that layer; edits are kept until another From or To is chosen. Works for every direction (ST Geometry / PostgreSQL).
+
 ## 1.9
 
 - **Change source, PostgreSQL -> ST Geometry: domain / subtype descriptions and versioned views.** Moved layers now get the same fixed options as layers added from the dialog (read through `<TABLE>_EVW` when there is one, domain / subtype descriptions). **Repair of layers moved by 1.8:** choose the same connection in From and To, *Check*, *Change*, save the project.

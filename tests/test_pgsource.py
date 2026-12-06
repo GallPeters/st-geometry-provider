@@ -123,6 +123,9 @@ class _PgSql(object):
     def providerType(self):
         return "postgres"
 
+    def id(self):
+        return "pgstub-%d" % id(self)
+
     def fields(self):
         return []
 
@@ -194,6 +197,9 @@ class _L(object):
     def providerType(self):
         return "stgeometry"
 
+    def id(self):
+        return "stub-%d" % id(self)
+
     def fields(self):
         return []
 
@@ -213,6 +219,18 @@ q2.mode, q2.sql = "fast", 'SELECT t.OBJECTID FROM "GIS"."ROADS" t WHERE ROWNUM <
 q2.names, q2.plain, q2.join, q2._jpos, q2.qpos, q2.qnames = ["OBJECTID"], [], [], [0], [], []
 r2 = CS.check([_L(q2.sql, q2)], ("pg", "PGPROD"), {"GIS": "a"}, ("cfg", "DEV"))
 check("Oracle-only query (ROWNUM) -> FAILED with the reason, nothing moved", r2[0][2] == CS.FAIL and "ROWNUM" in r2[0][3], str(r2[0][2:]))
+stub2 = _L(q2.sql, q2)
+r2e = CS.check([stub2], ("pg", "PGPROD"), {"GIS": "a"}, ("cfg", "DEV"),
+               edits={stub2.id(): {"sql": 'SELECT t.gid, t.geom FROM a.bldg t LIMIT 5'}})
+u2e = QgsDataSourceUri(r2e[0][1])
+check("ROWNUM query fixed by hand (LIMIT) -> PG SQL layer with that SQL, key / geometry from a.bldg, OK",
+      r2e[0][2] == CS.OK and u2e.table() == "(SELECT t.gid, t.geom FROM a.bldg t LIMIT 5)"
+      and (u2e.keyColumn(), u2e.geometryColumn()) == ("gid", "geom"), "%s %s" % (r2e[0][2:], r2e[0][1][-90:]))
+r4 = CS.check([l1], ("pg", "PGPROD"), {"GIS": "nope"}, ("cfg", "DEV"), edits={l1.id(): {"table": "a.bldg"}})
+u4 = QgsDataSourceUri(r4[0][1])
+check("PG table typed by hand (a.bldg for nope.bldg) -> geometry and primary key read from it, OK",
+      r4[0][2] == CS.OK and (u4.schema(), u4.table(), u4.geometryColumn(), u4.keyColumn()) == ("a", "bldg", "geom", "gid"),
+      str(r4[0][2:]))
 r3 = CS.check([l1], ("pgsvc", "gis_svc"), {"GIS": "nope"}, ("cfg", "DEV"))
 check("table missing in PostgreSQL -> FAILED; a service target is written as service=", r3[0][2] == CS.FAIL
       and "not found" in r3[0][3] and QgsDataSourceUri(r3[0][1]).service() == "gis_svc", str(r3[0][1:]))

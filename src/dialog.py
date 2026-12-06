@@ -113,6 +113,56 @@ def ask_sql(parent, title, sql, ok_text, ok_tip, catalog=None):
     return ed.toPlainText()
 
 
+def edit_target(parent, name, vals):
+    """Change source > Edit...: the table, query SQL and filter a layer gets on the new connection.
+    -> {table, sql, filter}, {} to reset (back to what Check finds), or None when cancelled."""
+    from .sqledit import SqlEdit
+    d = QDialog(parent)
+    d.setWindowTitle("Edit - %s" % name)
+    d.resize(680, 360 if vals.get("query") else 160)
+    lay = QVBoxLayout(d)
+    grid = QGridLayout()
+    table = QLineEdit(vals.get("table", ""))
+    table.setToolTip("Table on the new connection: OWNER.TABLE (empty for a PostgreSQL SQL layer).")
+    filt = QLineEdit(vals.get("filter", ""))
+    filt.setToolTip("Layer filter on the new connection (SQL of that database).")
+    grid.addWidget(QLabel("Table:"), 0, 0)
+    grid.addWidget(table, 0, 1)
+    grid.addWidget(QLabel("Filter:"), 1, 0)
+    grid.addWidget(filt, 1, 1)
+    lay.addLayout(grid)
+    sql = None
+    if vals.get("query"):
+        lay.addWidget(QLabel("Query SQL (as the new database runs it):"))
+        sql = SqlEdit(d, None)
+        sql.setPlainText(vals.get("sql", ""))
+        sql.setToolTip("The query layer's SQL on the new connection - fix what the translation could not.")
+        lay.addWidget(sql, 1)
+    row = QHBoxLayout()
+    reset = QPushButton("Reset", d)
+    reset.setToolTip("Forget the edits of this layer: Check finds / translates it again.")
+    row.addWidget(reset)
+    row.addStretch(1)
+    ok = QPushButton("OK", d)
+    ok.setToolTip("Keep these values; press Check to test them.")
+    ok.setDefault(True)
+    cancel = QPushButton("Cancel", d)
+    cancel.setToolTip("Close without changes.")
+    row.addWidget(ok)
+    row.addWidget(cancel)
+    lay.addLayout(row)
+    out = {}
+    reset.clicked.connect(lambda: (out.update(reset=True), d.accept()))
+    ok.clicked.connect(d.accept)
+    cancel.clicked.connect(d.reject)
+    if not _exec(d):
+        return None
+    if out.get("reset"):
+        return {}
+    return {"table": table.text().strip(), "sql": sql.toPlainText().strip() if sql is not None else "",
+            "filter": filt.text().strip()}
+
+
 def edit_query(layer, parent=None):
     """Layer menu > Edit query...: change the SQL of a query layer in place (style and name kept)."""
     from qgis.core import QgsDataProvider
@@ -222,6 +272,8 @@ class AddLayerDialog(QDialog):
         "btn_cs_undo": "Put the layers back on their previous connection.",
         "cs_result": "The layers of the From connection - all ticked; untick the ones to leave where they are. "
                      "Shows the result of Check / Change for each layer.",
+        "btn_cs_edit": "Change the selected layer's table, query SQL or filter on the new connection by hand "
+                       "(also: double-click a row) - then press Check again to test it.",
         "btn_cs_all": "One click ticks all layers; when all are ticked, a click unticks them all.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
@@ -340,6 +392,9 @@ class AddLayerDialog(QDialog):
         self.btn_cs_all = QPushButton("Select / Clear all")
         self.btn_cs_all.clicked.connect(self._cs_toggle_all)
         btns.addWidget(self.btn_cs_all)
+        self.btn_cs_edit = QPushButton("Edit...")
+        self.btn_cs_edit.clicked.connect(lambda: self.cs_edit())
+        btns.addWidget(self.btn_cs_edit)
         self.btn_cs_check = QPushButton("Check")
         self.btn_cs_apply = QPushButton("Change")
         self.btn_cs_undo = QPushButton("Undo")
@@ -351,6 +406,9 @@ class AddLayerDialog(QDialog):
         lay.addLayout(btns)
         self._cs_checked = None
         self._cs_undo = []
+        self._cs_edits = {}                          # layer id -> {table, sql, filter} typed by the user
+        self._cs_last = {}                           # layer id -> new source found by the last Check
+        self.cs_result.itemDoubleClicked.connect(lambda it, col: self.cs_edit(it))
         self.cs_from.currentIndexChanged.connect(self._cs_from_changed)
         self.cs_to.currentIndexChanged.connect(self._cs_to_changed)
         self.cs_owners.itemChanged.connect(self._cs_invalidate)
@@ -404,6 +462,7 @@ class AddLayerDialog(QDialog):
 
     def _cs_from_changed(self, *_):
         from . import changesource as CS
+        self._cs_edits, self._cs_last = {}, {}
         self.cs_owners.blockSignals(True)
         self.cs_owners.setRowCount(0)
         for o in CS.owners(self._cs_layers()):
@@ -444,6 +503,10 @@ class AddLayerDialog(QDialog):
     def _cs_to_changed(self, *_):
         """New owner names that were not typed in follow the target's case (Oracle GIS <-> PostgreSQL gis)."""
         from . import changesource as CS
+        if self._cs_edits:                           # edits name tables of the previous target
+            self._cs_edits, self._cs_last = {}, {}
+            for it in self._cs_items():
+                it.setText(3, "")
         f, t = self._cs_conn(self.cs_from), self._cs_conn(self.cs_to)
         self.cs_owners.blockSignals(True)
         for r in range(self.cs_owners.rowCount()):
@@ -452,6 +515,37 @@ class AddLayerDialog(QDialog):
                 b.setText(CS.default_owner(a.text(), f, t))
         self.cs_owners.blockSignals(False)
         self._cs_invalidate()
+
+    def cs_edit(self, item=None):
+        """Edit... / double-click: the new table, query SQL and filter of one layer, typed by hand."""
+        from . import changesource as CS
+        if item is None:
+            sel = self.cs_result.selectedItems()
+            item = sel[0] if sel else self.cs_result.currentItem()
+        lid = item.data(0, self._CS_ROLE) if item is not None else None
+        layer = next((l for l in self._cs_layers() if l.id() == lid), None)
+        if layer is None:
+            self.status.setText("Select a layer in the list to edit.")
+            return None
+        vals = CS.edit_values(layer, self._cs_last.get(lid, ""))
+        if lid in self._cs_edits:
+            vals.update({k: v for k, v in self._cs_edits[lid].items() if v})
+        res = self._cs_edit_dialog(layer.name(), vals)
+        if res is None:
+            return None
+        self.cs_result.blockSignals(True)
+        if res:
+            self._cs_edits[lid] = res
+            item.setText(3, "EDITED - press Check")
+        else:
+            self._cs_edits.pop(lid, None)
+            item.setText(3, "")
+        self.cs_result.blockSignals(False)
+        self._cs_invalidate()
+        return res
+
+    def _cs_edit_dialog(self, name, vals):
+        return edit_target(self, name, vals)
 
     def _cs_tick_changed(self, *_):
         self._cs_invalidate()
@@ -509,7 +603,7 @@ class AddLayerDialog(QDialog):
                 it = QTreeWidgetItem(self.cs_result, ["", l.name(), "", ""])
                 it.setData(0, self._CS_ROLE, l.id())
             it.setText(2, self._cs_table(u))
-            it.setText(3, status + (": " + reason if reason else ""))
+            it.setText(3, status + (": " + reason if reason else "") + (" (edited)" if l.id() in self._cs_edits else ""))
         self.cs_result.blockSignals(False)
         for i in range(4):
             self.cs_result.resizeColumnToContents(i)
@@ -530,10 +624,11 @@ class AddLayerDialog(QDialog):
             return None                                # (same connection: still refreshes the fixed options)
         try:
             with _Busy():
-                res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from))
+                res = CS.check(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from), self._cs_edits)
         except Exception as e:
             self.status.setText("Check failed: %s" % str(e).splitlines()[0][:200])
             return None
+        self._cs_last = {r[0].id(): r[1] for r in res}
         self._cs_show(res)
         self._cs_checked = res
         ok = sum(1 for r in res if r[2] != CS.FAIL)

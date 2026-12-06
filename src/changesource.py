@@ -520,9 +520,111 @@ def _to_pg(l, to, mapping, from_pg):
     return src, OK, ""
 
 
+# ------------------------------------------------------------------ manual edits of the results
+def split_table(text):
+    """'OWNER.TABLE' (quotes allowed) -> (owner, table), or None."""
+    m = re.match(r'\s*(?:"([^"]+)"|([^".\s]+))\s*\.\s*(?:"([^"]+)"|([^".\s]+))\s*$', text or "")
+    if not m:
+        return None
+    return (m.group(1) or m.group(2)), (m.group(3) or m.group(4))
+
+
+def edit_values(layer, src):
+    """What the edit window shows for a layer: {table, sql (query layers), filter} of its new source - or of
+    its current one when the check could not build one."""
+    u = QgsDataSourceUri(src or layer.source())
+    t = u.table()
+    if t.startswith("("):
+        return {"table": "", "sql": SC.unwrap_dbmanager(t[1:-1].strip()), "filter": u.sql(), "query": True}
+    if u.hasParam("stquery") and u.param("stquery"):
+        return {"table": "%s.%s" % (u.schema(), u.table()), "sql": QF.decode(u.param("stquery")), "filter": u.sql(),
+                "query": True}
+    return {"table": "%s.%s" % (u.schema(), t) if u.schema() else t, "sql": "", "filter": u.sql(), "query": False}
+
+
+def _with_edit(l, to, src, ov, conn):
+    """The layer's new source with the user's edits (table, query SQL, filter), checked again on the target."""
+    pg = is_pg(to)
+    if src:
+        u = QgsDataSourceUri(src)
+    elif pg:
+        u = pg_conn_uri(to)
+    else:
+        u = _target_conn_uri(to)
+        u.setParam("stcalcext", "1")
+        _set_fixed(u)
+    sql, table, filt = (ov.get("sql") or "").strip(), (ov.get("table") or "").strip(), ov.get("filter")
+    if filt is not None:
+        u.setSql(filt.strip())
+    if table and split_table(table) is None:
+        return u.uri(False), FAIL, "write the table as OWNER.TABLE"
+    if pg:
+        if sql:
+            geom, key = u.geometryColumn(), u.keyColumn()
+            if not geom or not key:
+                rel = SC.first_relation(sql)
+                if rel is None:
+                    return u.uri(False), FAIL, "the query has no FROM owner.table"
+                cols, g, pk = _pg_table_info(to, rel[0].strip('"'), rel[1].strip('"'))
+                geom, key = geom or g or "", key or pk or ""
+            u.setDataSource("", "(%s)" % sql, geom, u.sql(), key)
+        elif table:
+            sch, tb = split_table(table)
+            cols, geom, pk = _pg_table_info(to, sch, tb)
+            if not cols:
+                return u.uri(False), FAIL, "table %s.%s not found (or no SELECT privilege)" % (sch, tb)
+            if geom is None:
+                return u.uri(False), FAIL, "no geometry column in %s.%s" % (sch, tb)
+            u.setDataSource(sch, tb, geom, u.sql(), pk or "")
+        return _pg_validate(l, to, u)
+    if table:
+        own, tb = split_table(table)
+        u.setDataSource(own, tb, "", u.sql(), "")         # geometry column found again on the new table
+    if sql:
+        u.removeParam("stquery")
+        u.setParam("stquery", QF.encode(sql))
+        if not u.table():
+            rel = SC.first_relation(sql)
+            if rel is None:
+                return u.uri(False), FAIL, "the query has no FROM owner.table"
+            own, tb = (x.strip('"') for x in rel)
+            u.setDataSource(own.upper() if own == own.lower() else own, tb.upper() if tb == tb.lower() else tb,
+                            "", u.sql(), "")
+    return _st_validate(conn, l, u.uri(False))
+
+
+def _pg_validate(l, to, u):
+    """A PostgreSQL source run on the target (no rows read)."""
+    src = u.uri(False)
+    is_sql = u.table().startswith("(")
+    if is_sql:
+        body = u.table()[1:-1]
+        test = "SELECT * FROM (%s) s LIMIT 0" % body
+    else:
+        test = "SELECT 1 FROM %s.%s LIMIT 0" % (_pgq(u.schema()), _pgq(u.table()))
+    try:
+        pg_exec(to, test)
+    except Exception as e:
+        return src, FAIL, ("query fails there: " if is_sql else "not valid there: ") + _first_line(e, 150)
+    if u.sql():
+        try:
+            pg_exec(to, "SELECT 1 FROM %s WHERE (%s) LIMIT 0"
+                    % ("(%s) s" % body if is_sql else "%s.%s" % (_pgq(u.schema()), _pgq(u.table())), u.sql()))
+        except Exception as e:
+            return src, FAIL, "filter not valid there: %s" % _first_line(e, 150)
+    if not is_sql:
+        cols = _pg_table_info(to, u.schema(), u.table())[0]
+        missing = _missing(l, cols)
+        if missing:
+            return src, WARN, "columns not in the new table: %s" % ", ".join(missing[:8])
+    return src, OK, ""
+
+
 # ------------------------------------------------------------------ check / apply / undo
-def check(layers, to_conn, mapping, from_conn=None):
-    """-> [(layer, new source, status, reason)] - nothing is changed."""
+def check(layers, to_conn, mapping, from_conn=None, edits=None):
+    """-> [(layer, new source, status, reason)] - nothing is changed. edits: {layer id: {table, sql, filter}}
+    typed in the results (they replace what was found or translated)."""
+    edits = edits or {}
     to_conn = tuple(to_conn)
     if from_conn is None and layers:
         from_conn = conn_of(layers[0].source(), _provider(layers[0]))
@@ -534,6 +636,11 @@ def check(layers, to_conn, mapping, from_conn=None):
                 src, st, why = _to_pg(l, to_conn, full, _provider(l) == PG_KEY)
             except Exception as e:
                 src, st, why = "", FAIL, _first_line(e)
+            if l.id() in edits:
+                try:
+                    src, st, why = _with_edit(l, to_conn, src, edits[l.id()], None)
+                except Exception as e:
+                    st, why = FAIL, _first_line(e)
             out.append((l, src, st, why))
         return out
     be = B.get_backend(_target_conn_uri(to_conn))
@@ -549,6 +656,11 @@ def check(layers, to_conn, mapping, from_conn=None):
                     src, st, why = _st_validate(conn, l, src)
             except Exception as e:
                 st, why = FAIL, _first_line(e)
+            if l.id() in edits:
+                try:
+                    src, st, why = _with_edit(l, to_conn, src, edits[l.id()], conn)
+                except Exception as e:
+                    st, why = FAIL, _first_line(e)
             out.append((l, src, st, why))
     finally:
         conn.close()
