@@ -153,6 +153,41 @@ check("SDE.GDB_ITEMS not readable: plain move unaffected; ticked fields -> WARNI
 t, n, w = conv.text(L1)
 check("values already converted: nothing counted, text unchanged", t == L1 and n == 0, "%d %s" % (n, t))
 
+# ---- Check to PostgreSQL whose domain fields hold descriptions: the filter with codes fails there until translated
+import re
+_pg_uri, _pg_exec = CS.pg_conn_uri, CS.pg_exec
+CS.pg_conn_uri = lambda c: QgsDataSourceUri("dbname='prod' host=pghost port=5432 user='u'")
+PGC = [("objectid", "int4"), ("subtype", "varchar"), ("landuse", "varchar"), ("zone", "varchar"), ("name", "varchar"),
+       ("shape", "geometry")]
+
+
+def pg_desc(conn, sql):
+    if "information_schema.columns" in sql:
+        return PGC
+    if "geometry_columns" in sql:
+        return [("shape",)]
+    if "pg_index" in sql:
+        return [("objectid",)]
+    if re.search(r'"landuse"\s*=\s*\d', sql):
+        raise RuntimeError("ERROR: operator does not exist: character varying = integer")
+    return []
+
+
+CS.pg_exec = pg_desc
+p0 = CS.check([la], ("pg", "PGPROD"), {}, ("cfg", "DEV"), None, {"dir": DC.C2D, "fields": []})
+check("to PostgreSQL, nothing ticked: the filter with codes fails there", p0[0][2] == CS.FAIL, p0[0][3])
+dp = {"dir": DC.C2D, "fields": ["LANDUSE", "SUBTYPE", "ZONE"]}
+p1 = CS.check([la], ("pg", "PGPROD"), {}, ("cfg", "DEV"), None, dp)
+fs = QgsDataSourceUri(p1[0][1]).sql()
+check("to PostgreSQL, ticked: filter translated to descriptions, checked again there, no longer FAIL",
+      p1[0][2] != CS.FAIL and "'Res-1'" in fs and '"landuse"' in fs and la.id() in dp["plans"],
+      "%s | %s | %s" % (p1[0][2], fs, p1[0][3]))
+CS.pg_exec = lambda conn, sql: (pg_desc(conn, sql) if "information_schema" in sql or "geometry_columns" in sql
+                                or "pg_index" in sql else (_ for _ in ()).throw(RuntimeError("ERROR: permission denied")))
+p2 = CS.check([la], ("pg", "PGPROD"), {}, ("cfg", "DEV"), None, {"dir": DC.C2D, "fields": ["LANDUSE"]})
+check("to PostgreSQL: a failure not about domain values stays a FAIL", p2[0][2] == CS.FAIL, p2[0][3])
+CS.pg_conn_uri, CS.pg_exec = _pg_uri, _pg_exec
+
 # ---- the dialog
 import src.dialog as DL
 DL.show_text = lambda *a: None

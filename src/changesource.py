@@ -671,15 +671,18 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     """Codes <-> descriptions for one checked layer: its filter / query SQL in the new source (checked again
     on the target), and a preview of its style. Keeps the plan in domains['plans']."""
     from . import domconv as DC
-    if st == FAIL or not src:
+    if not src:
         return src, st, why
+    # a FAIL may be the filter / query SQL still holding the old values (codes in a WHERE run on a table of
+    # descriptions): translate it anyway, then check it again - the new result replaces the failure
+    failed = st == FAIL
     ticked = bool(domains.get("fields"))
     if not ticked and _provider(l) == PROVIDER_KEY:
         return src, st, why                            # nothing to change; its fields are listed already
     try:
         model = _layer_model(l, src, to_conn, tconn, ctx)
     except Exception as e:
-        if not ticked:                                 # only listing fields: a plain move is not affected
+        if not ticked or failed:                       # only listing fields: a plain move is not affected
             return src, st, why
         return src, (WARN if st == OK else st), _join(why, "domains not read: %s" % _first_line(e, 120))
     if model is None:
@@ -693,12 +696,12 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     lf = [f.name() for f in l.fields()]
     # every ticked field of the table: a query layer's SQL uses table columns the layer does not show
     conv = DC.Converter(model, domains.get("fields", ()), domains.get("dir", DC.C2D), lf)
-    if not conv.fields:
+    if not conv.fields or (failed and edited):
         return src, st, why
     n, warns = 0, []
     u = QgsDataSourceUri(src)
+    sql_changed = False
     if not edited:                                     # values typed in Edit... are final
-        sql_changed = False
         if u.sql():
             new, k, w = conv.text(u.sql(), sql=True)
             n, warns, sql_changed = n + k, warns + w, sql_changed or bool(k)
@@ -724,11 +727,15 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
         if cur:
             u.setParam(DESC_PARAM, ",".join(sorted(cur)))
     new_src = u.uri(False)
+    if failed and not sql_changed:                     # the failure is not about domain values
+        return src, st, why
     if not edited and new_src != src and sql_changed:
         new_src, st2, why2 = (_pg_validate(l, to_conn, QgsDataSourceUri(new_src)) if is_pg(to_conn)
                               else _st_validate(tconn, l, new_src))
         if st2 == FAIL:
             return new_src, FAIL, "after domain values: " + why2
+        if failed:                                     # the translated filter / SQL works there
+            st, why = st2, why2
     try:
         k, w, rules = DC.preview(l, conv)
         n, warns = n + k, warns + w
