@@ -80,7 +80,8 @@ def run(conn_uri, owner, table, geom, progress=None):
     if B.oracledb is None:
         add(INFO, "Driver", "python-oracledb is not installed - the slower Qt OCI driver is used, without parallel sessions")
     else:
-        add(OK, "Driver", "python-oracledb %s available" % getattr(B.oracledb, "__version__", "?"))
+        add(OK, "Driver", "python-oracledb %s available%s" % (getattr(B.oracledb, "__version__", "?"),
+                                                            " (bundled with the plugin)" if B.ORACLEDB_FROM == "plugin" else ""))
     try:
         from .st_decoder import _np
         add(OK if _np is not None else INFO, "numpy",

@@ -25,10 +25,37 @@ from qgis.PyQt.QtCore import QThread, QCoreApplication, QByteArray
 
 from .compat import log, qenum
 
+EXT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ext")
+ORACLEDB_FROM = None                   # "QGIS" (its own Python) | "plugin" (bundled in ext/) | None
+
+
+def _bundle_matches(d=EXT_DIR):
+    """ext/ holds python-oracledb (and cryptography for its thin mode) from the release zip, built for one
+    Python - named in ext/PYTHON_TAG ("cp312 win_amd64")."""
+    import sysconfig
+    try:
+        with open(os.path.join(d, "PYTHON_TAG"), encoding="ascii") as f:
+            py, plat = f.read().split()[:2]
+    except (OSError, ValueError):
+        return False
+    here = sysconfig.get_platform().replace("-", "_").replace(".", "_")
+    return plat in ("any", here) and py in ("py3", "cp%d%d" % sys.version_info[:2])
+
+
 try:
     import oracledb  # noqa
+    ORACLEDB_FROM = "QGIS"
 except Exception:  # pragma: no cover
     oracledb = None
+    if _bundle_matches():
+        if EXT_DIR not in sys.path:
+            sys.path.append(EXT_DIR)           # after QGIS's own packages: they always win
+        try:
+            import oracledb  # noqa
+            ORACLEDB_FROM = "plugin"
+        except Exception as _e:
+            oracledb = None
+            log("python-oracledb bundled with the plugin could not be loaded: %s" % _e, "warning")
 
 try:
     from qgis.PyQt.QtCore import QVariant as _QVariant

@@ -20,8 +20,8 @@
 - Query layers from your own SQL (joins, GROUP BY, Esri spatial functions), editable from the layer menu.
 
 ## Install
-1. Download [`releases/st_geometry_provider-2.1.zip`](releases/st_geometry_provider-2.1.zip).
-2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*.
+1. Download [`releases/st_geometry_provider-2.2.zip`](releases/st_geometry_provider-2.2.zip).
+2. QGIS → *Plugins → Manage and Install Plugins → Install from ZIP*. Nothing else to install: the zip brings python-oracledb (the fast driver) for QGIS on Windows 64-bit with Python 3.12, used only when QGIS has none of its own.
 3. Click **Add ST_Geometry Layer(s)…**, pick a connection, list tables, add. Three tabs: **Layers** (add, with the per-layer options), **General settings** (applied at once to every layer) and **Scheme** (feature classes, fields × subtypes, domains and their values).
 
 **General settings** tab: **Restore defaults** and **Run tests** (checks the table selected in Layers).

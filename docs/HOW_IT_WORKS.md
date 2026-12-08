@@ -290,6 +290,8 @@ Early measurements with the Qt OCI driver showed that reading the raw LOB, `st_a
 | **python-oracledb thick** | Automatic if the server refuses thin mode (e.g. some network-encryption setups) | Uses the Oracle client libraries QGIS ships with (`oci.dll`) |
 | **Qt OCI (QOCISPATIAL)** | Automatic fallback, or chosen in the dialog | The driver QGIS uses itself. Slower (LOBs fetched row by row, no parallel). |
 
+python-oracledb is taken from QGIS's own Python when it has it; otherwise the copy bundled in the plugin's `ext/` folder is used (python-oracledb 3.3.0, plus cryptography 45.0.7, cffi 1.17.1 and pycparser 2.22 for thin mode, built for Python 3.12 / Windows 64-bit - see `vendor/README.md`). With neither, the Qt OCI driver is used.
+
 Credentials come from the QGIS connection or authentication config. If none are saved, the plugin asks once per QGIS session and keeps them only in memory.
 
 ---
