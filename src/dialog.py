@@ -209,6 +209,9 @@ class CheckCombo(QComboBox):
         self.lineEdit().setReadOnly(True)
         self._empty = empty
         self._keep = False
+        self._batch = False                           # set_items / set_ticked: one update at the end
+        # every tick change (click on the text or on the box, Space, code) updates the count at once
+        self.model().itemChanged.connect(self._item_changed)
         self.view().pressed.connect(self._toggle)
         for sig in (self.currentIndexChanged, self.activated):     # Qt writes the item's text: show the count
             sig.connect(lambda *_: QTimer.singleShot(0, self._sync))
@@ -221,14 +224,18 @@ class CheckCombo(QComboBox):
         """items: [(key, text)]; ticked: keys ticked."""
         from qgis.PyQt.QtGui import QStandardItem
         m = self.model()
-        m.clear()
-        flags = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable") | C.qenum(Qt, "ItemFlag", "ItemIsEnabled")
-        for key, text in items:
-            it = QStandardItem(text)
-            it.setFlags(flags)
-            it.setData(key, C.qenum(Qt, "ItemDataRole", "UserRole"))
-            it.setCheckState(self._ON if key in ticked else self._OFF)
-            m.appendRow(it)
+        self._batch = True
+        try:
+            m.clear()
+            flags = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable") | C.qenum(Qt, "ItemFlag", "ItemIsEnabled")
+            for key, text in items:
+                it = QStandardItem(text)
+                it.setFlags(flags)
+                it.setData(key, C.qenum(Qt, "ItemDataRole", "UserRole"))
+                it.setCheckState(self._ON if key in ticked else self._OFF)
+                m.appendRow(it)
+        finally:
+            self._batch = False
         self._sync()
 
     def keys(self):
@@ -243,9 +250,21 @@ class CheckCombo(QComboBox):
     def set_ticked(self, keys):
         role = C.qenum(Qt, "ItemDataRole", "UserRole")
         m = self.model()
-        for i in range(m.rowCount()):
-            m.item(i).setCheckState(self._ON if m.item(i).data(role) in keys else self._OFF)
+        self._batch = True
+        try:
+            for i in range(m.rowCount()):
+                m.item(i).setCheckState(self._ON if m.item(i).data(role) in keys else self._OFF)
+        finally:
+            self._batch = False
         self._sync()
+        if self.changed:
+            self.changed()
+
+    def _item_changed(self, *_):
+        if self._batch:
+            return
+        self._sync()
+        QTimer.singleShot(0, self._sync)              # after Qt writes the item's text into the box
         if self.changed:
             self.changed()
 
@@ -253,11 +272,8 @@ class CheckCombo(QComboBox):
         it = self.model().itemFromIndex(index)
         if it is None:
             return
-        it.setCheckState(self._OFF if it.checkState() == self._ON else self._ON)
         self._keep = True
-        self._sync()
-        if self.changed:
-            self.changed()
+        it.setCheckState(self._OFF if it.checkState() == self._ON else self._ON)   # -> _item_changed
 
     def hidePopup(self):
         if self._keep:

@@ -4,6 +4,7 @@
 
 - **python-oracledb comes with the plugin.** The release zip carries python-oracledb 3.3.0 with cryptography 45.0.7, cffi 1.17.1 and pycparser 2.22 (for its thin mode) in `st_geometry_provider/ext/`, unpacked from the wheels in `vendor/` - for a QGIS without them (QGIS 4.4 on Windows: Python 3.12, 64-bit), e.g. in a closed network where `pip` is not an option. Nothing is installed: the folder is added to the end of Python's path only when `import oracledb` fails and the bundle matches the running Python (`ext/PYTHON_TAG`); QGIS's own packages always win, and uninstalling the plugin removes it. Versions chosen to also work with an older `cffi` / `typing_extensions` already on the path. *Run tests* says "(bundled with the plugin)". With another Python the bundle is ignored and the Qt OCI driver is used, as before.
 - **Change source: domain values in a filter that fails on the target.** A layer filter with codes failed the check on a target whose fields hold descriptions (e.g. PostgreSQL) and was then skipped by the domain step. Now it is translated and checked again; failures not about domain values stay FAILED.
+- **Change source: the "n of m ticked" count of the domain fields follows every tick at once** (a click on the box or Space did not update it, nor clear the last Check, until Check was pressed).
 
 ## 2.1
 

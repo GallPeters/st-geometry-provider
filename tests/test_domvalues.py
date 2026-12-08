@@ -213,5 +213,16 @@ dlg.cs_undo()
 check("tab: Undo", la.renderer().rootRule().children()[0].filterExpression() == '"LANDUSE" = 1')
 dlg._cs_dom_toggle()
 check("tab: Clear all", not dlg.cs_dom.ticked())
+# a tick changed by Qt itself (click on the box, Space) - not through the dialog's own toggle
+it0 = dlg.cs_dom.model().item(0)
+it0.setCheckState(DL.CheckCombo._ON)
+from qgis.PyQt.QtCore import QCoreApplication
+QCoreApplication.processEvents()
+n_dom = dlg.cs_dom.model().rowCount()
+check("tab: the count follows every tick at once (no Check needed)",
+      dlg.cs_dom.lineEdit().text() == "1 of %d ticked" % n_dom, dlg.cs_dom.lineEdit().text())
+it0.setCheckState(DL.CheckCombo._OFF)
+QCoreApplication.processEvents()
+check("tab: ... and every untick", dlg.cs_dom.lineEdit().text() == "0 of %d ticked" % n_dom, dlg.cs_dom.lineEdit().text())
 
 print("\n%d/%d passed" % (sum(1 for x in res if x), len(res)))
