@@ -20,7 +20,7 @@ PACKAGE = "st_geometry_provider"      # plugin folder inside the zip
 ZIP_NAME = "st_geometry_provider"     # release file name
 FILES = ["__init__.py", "metadata.txt", "LICENSE", "icon.png", "icon.svg", "README.md"]
 TEMPLATE = "connections.example.json"   # shipped as connections.json (to fill in) unless one is given
-DIRS = ["src"]
+DIRS = ["src", "help"]
 VENDOR = "vendor"                     # wheels unpacked into <plugin>/ext (packages QGIS does not ship)
 EXT = "ext"
 

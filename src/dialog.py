@@ -315,6 +315,10 @@ class AddLayerDialog(QDialog):
         self.tabs.addTab(self._layers_tab(), "Layers")
         self.tabs.addTab(self._general_tab(), "General settings")
         self.tabs.addTab(self._source_tab(), "Change source")
+        self.btn_help = QPushButton("Help")
+        self.btn_help.setToolTip("Open the user guide (help/index.html in the plugin folder).")
+        self.btn_help.clicked.connect(self._open_help)
+        self.tabs.setCornerWidget(self.btn_help)
         self.tabs.addTab(self._scheme_tab(), "Scheme")
 
         self.status = QLabel("")
@@ -468,6 +472,16 @@ class AddLayerDialog(QDialog):
     # columns of the layer table
     CS_LAYER, CS_STAB, CS_SFILT, CS_TTAB, CS_TFILT, CS_RES = range(6)
     CS_HEADERS = ["Layer", "Source table", "Source filter", "Target table", "Target filter", "Result"]
+
+    def _open_help(self):
+        import os
+        from qgis.PyQt.QtCore import QUrl
+        from qgis.PyQt.QtGui import QDesktopServices
+        f = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "help", "index.html")
+        if not os.path.isfile(f):
+            self.status.setText("Help file not found: %s" % f)
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(f))
 
     def _source_tab(self):
         w = QWidget()
