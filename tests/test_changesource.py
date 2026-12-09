@@ -80,8 +80,8 @@ check("edited results: a table typed by hand (GIS3.BLDG) replaces the one not fo
 check("edited results: a query layer's SQL typed by hand is the one kept", eb[lq.id()][2] == CS.OK
       and QF.decode(uqe.param("stquery")) == QSQL.replace('"GIS"', "GIS3"), str(eb[lq.id()][2:]))
 eb = CS.check([l1], ("cfg", "PROD"), {}, edits={l1.id(): {"table": "BLDG"}})[0]
-check("edited results: a table without owner -> FAILED 'write the table as OWNER.TABLE'",
-      eb[2] == CS.FAIL and "OWNER.TABLE" in eb[3], str(eb[2:]))
+check("edited results: a table without scheme -> FAILED 'write the table as SCHEME.TABLE'",
+      eb[2] == CS.FAIL and "SCHEME.TABLE" in eb[3], str(eb[2:]))
 eb = CS.check([l1], ("cfg", "PROD"), {}, edits={l1.id(): {"filter": "HEIGHT > 3"}})[0]
 check("edited results: a filter typed by hand", eb[2] == CS.OK and QgsDataSourceUri(eb[1]).sql() == "HEIGHT > 3", str(eb[2:]))
 check("edit window values: table, query SQL, filter of the new source",
@@ -111,22 +111,58 @@ class Iface(object):
 
 dlg = DL.AddLayerDialog(Iface())
 dlg.tabs.setCurrentIndex(dlg.SOURCE_TAB)
+L0, TT, TF, RES = dlg.CS_LAYER, dlg.CS_TTAB, dlg.CS_TFILT, dlg.CS_RES
+
+
+def set_dst(name):
+    i = dlg.cs_dst_scheme.findData(name)
+    if i < 0:
+        dlg.cs_dst_scheme.addItem(name, name)
+        i = dlg.cs_dst_scheme.count() - 1
+    dlg.cs_dst_scheme.setCurrentIndex(i)
+
+
+def row_of(name):
+    return next(it for it in dlg._cs_items() if it.text(L0) == name)
+
+
 dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
 froms = [dlg.cs_from.itemText(i) for i in range(dlg.cs_from.count())]
-owners = [(dlg.cs_owners.item(i, 0).text(), dlg.cs_owners.item(i, 1).text()) for i in range(dlg.cs_owners.rowCount())]
-check("tab: From = connections in the project with counts; owners listed (same name by default)",
-      any("DEV" in t and "(2 layers)" in t for t in froms) and owners == [("GIS", "GIS")] and dlg.cs_to.count() == 3,
-      "%s %s" % (froms, owners))
+srcs = [dlg.cs_src_scheme.itemText(i) for i in range(dlg.cs_src_scheme.count())]
+check("tab: Source DB = connections with counts; source scheme with its layers; target scheme = same name",
+      any("DEV" in t and "(2 layers)" in t for t in froms) and srcs == ["GIS (2 layers)"]
+      and dlg.cs_dst_scheme.currentData() == "GIS" and dlg.cs_to.count() == 3, "%s %s %s" % (froms, srcs, dlg.cs_dst_scheme.currentData()))
 _on, _off = DL.C.qenum(DL.Qt, "CheckState", "Checked"), DL.C.qenum(DL.Qt, "CheckState", "Unchecked")
 items = dlg._cs_items()
-check("tab: the From connection's layers listed, each with a tick, all ticked",
-      sorted(it.text(1) for it in items) == ["buildings", "names"] and all(it.checkState(0) == _on for it in items)
-      and dlg.cs_result.headerItem().text(0) == "" and dlg.cs_result.headerItem().text(1) == "Layer"
-      and dlg.btn_cs_all.text() == "Select / Clear all")
-nm = next(it for it in items if it.text(1) == "names")
-nm.setCheckState(0, _off)
-dlg.cs_owners.item(0, 1).setText("GIS2")
+hdr = [dlg.cs_result.headerItem().text(i) for i in range(dlg.cs_result.columnCount())]
+check("tab: columns Layer, Source table, Source filter, Target table, Target filter, Result; all ticked; Apply",
+      hdr == ["Layer", "Source table", "Source filter", "Target table", "Target filter", "Result"]
+      and sorted(it.text(L0) for it in items) == ["buildings", "names"] and all(it.checkState(L0) == _on for it in items)
+      and dlg.btn_cs_all.text() == "Select / Clear all" and dlg.btn_cs_apply.text() == "Apply", str(hdr))
+b0 = row_of("buildings")
+check("tab: live preview before Check - target table and filter shown, no result yet",
+      b0.text(1) == "GIS.BLDG" and b0.text(2) == '"HEIGHT" > 10' and b0.text(TT) == "GIS.BLDG"
+      and b0.text(TF) == '"HEIGHT" > 10' and b0.text(RES) == "", "%s | %s | %s" % (b0.text(TT), b0.text(TF), b0.text(RES)))
+set_dst("GIS2")
+check("tab: another target scheme -> every target table follows at once", row_of("buildings").text(TT) == "GIS2.BLDG",
+      row_of("buildings").text(TT))
+# ---- source scheme: only its layers are listed
+lo = QgsVectorLayer("stcfg='DEV' table=\"OTHER\".\"BLDG\" (SHAPE)", "other", "stgeometry")
+QgsProject.instance().addMapLayer(lo)
+dlg.cs_refresh()
+srcs = [dlg.cs_src_scheme.itemText(i) for i in range(dlg.cs_src_scheme.count())]
+dlg.cs_src_scheme.setCurrentIndex(dlg.cs_src_scheme.findData("OTHER"))
+shown = [it.text(L0) for it in dlg._cs_items()]
+check("tab: two source schemes listed; choosing one lists only its layers, target scheme follows",
+      srcs == ["GIS (2 layers)", "OTHER (1 layer)"] and shown == ["other"] and dlg.cs_dst_scheme.currentData() == "OTHER",
+      "%s %s %s" % (srcs, shown, dlg.cs_dst_scheme.currentData()))
+QgsProject.instance().removeMapLayer(lo.id())
+dlg.cs_refresh()
+dlg.cs_src_scheme.setCurrentIndex(dlg.cs_src_scheme.findData("GIS"))
+set_dst("GIS2")
+nm = row_of("names")
+nm.setCheckState(L0, _off)
 dlg.cs_check()
 dlg.cs_apply()
 check("tab: an unticked layer is not checked and not moved; the ticked one is",
@@ -137,51 +173,67 @@ dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
 dlg._cs_toggle_all()
 check("tab: 'Select / Clear all' with all ticked -> unticks every layer",
-      all(it.checkState(0) == _off for it in dlg._cs_items()))
+      all(it.checkState(L0) == _off for it in dlg._cs_items()))
 dlg.cs_check()
 check("tab: nothing ticked -> 'Tick at least one layer', nothing checked", "Tick at least one" in dlg.status.text()
       and not dlg.btn_cs_apply.isEnabled())
 dlg._cs_toggle_all()
 check("tab: 'Select / Clear all' with some unticked -> ticks every layer",
-      all(it.checkState(0) == _on for it in dlg._cs_items()) and dlg.btn_cs_all.text() == "Select / Clear all")
-dlg.cs_owners.item(0, 1).setText("GIS2")
-check("tab: Change only after Check", not dlg.btn_cs_apply.isEnabled())
+      all(it.checkState(L0) == _on for it in dlg._cs_items()))
+set_dst("GIS2")
+check("tab: Apply only after Check", not dlg.btn_cs_apply.isEnabled())
 dlg.cs_check()
 _was = dlg.btn_cs_apply.isEnabled()
-dlg._cs_items()[0].setCheckState(0, _off)
+dlg._cs_items()[0].setCheckState(L0, _off)
 _after = dlg.btn_cs_apply.isEnabled()
-dlg._cs_items()[0].setCheckState(0, _on)
-check("tab: unticking a layer after Check disables Change until the next Check", _was and not _after)
+dlg._cs_items()[0].setCheckState(L0, _on)
+check("tab: unticking a layer after Check disables Apply until the next Check", _was and not _after)
 dlg.cs_check()
-check("tab: Check -> results per layer (ticks kept), Change enabled", dlg.btn_cs_apply.isEnabled()
-      and all(it.checkState(0) == _on for it in dlg._cs_items())
-      and dlg.cs_result.topLevelItemCount() == 2 and all(dlg.cs_result.topLevelItem(i).text(3).startswith("OK")
+check("tab: Check -> results per layer (ticks kept), Apply enabled", dlg.btn_cs_apply.isEnabled()
+      and all(it.checkState(L0) == _on for it in dlg._cs_items())
+      and dlg.cs_result.topLevelItemCount() == 2 and all(dlg.cs_result.topLevelItem(i).text(RES).startswith("OK")
                                                          for i in range(2)))
 dlg.cs_apply()
-check("tab: Change -> layers on PROD, Undo enabled, From list updated",
+check("tab: Apply -> layers on PROD, Undo enabled, source DB list updated",
       QgsDataSourceUri(l1.source()).param("stcfg") == "PROD" and dlg.btn_cs_undo.isEnabled()
       and any("PROD" in dlg.cs_from.itemText(i) for i in range(dlg.cs_from.count())), dlg.status.text())
 dlg.cs_undo()
 dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
-dlg.cs_owners.item(0, 1).setText("NOPE")
+set_dst("NOPE")
 dlg.cs_check()
-row = next(it for it in dlg._cs_items() if it.text(1) == "buildings")
-failed = row.text(3).startswith("FAILED") and not dlg.btn_cs_apply.isEnabled()
+row = row_of("buildings")
+failed = row.text(RES).startswith("FAILED") and not dlg.btn_cs_apply.isEnabled()
+check("tab: the result is shown whole (cell and tooltip)", row.text(RES) == row.toolTip(RES)
+      and "not found (or no SELECT privilege)" in row.text(RES), row.text(RES))
 seen = []
 DL.AddLayerDialog._cs_edit_dialog = lambda self, name, vals: (seen.append(vals), {"table": "GIS3.BLDG", "sql": "", "filter": vals["filter"]})[1]
 dlg.cs_edit(row)
-marked = row.text(3) == "EDITED - press Check" and not dlg.btn_cs_apply.isEnabled()
+row = row_of("buildings")
+marked = row.text(RES) == "EDITED - press Check" and row.text(TT) == "GIS3.BLDG" and not dlg.btn_cs_apply.isEnabled()
 dlg.cs_check()
-check("tab: FAILED -> Edit... (prefilled with what Check found) -> EDITED -> Check again -> OK (edited), Change on",
-      failed and marked and seen and seen[0]["table"] == "NOPE.BLDG" and row.text(3) == "OK (edited)"
-      and dlg.btn_cs_apply.isEnabled(), "%s | %s" % (row.text(3), seen[:1]))
+row = row_of("buildings")
+check("tab: FAILED -> Edit... (prefilled with what Check found) -> EDITED -> Check again -> OK (edited), Apply on",
+      failed and marked and seen and seen[0]["table"] == "NOPE.BLDG" and row.text(RES) == "OK (edited)"
+      and dlg.btn_cs_apply.isEnabled(), "%s | %s" % (row.text(RES), seen[:1]))
 DL.AddLayerDialog._cs_edit_dialog = lambda self, name, vals: {}
 dlg.cs_edit(row)
 dlg.cs_check()
-check("tab: Reset in the edit window -> Check finds the table again (FAILED with NOPE)", row.text(3).startswith("FAILED")
-      and l1.id() not in dlg._cs_edits, row.text(3))
-dlg.cs_owners.item(0, 1).setText("GIS2")
+row = row_of("buildings")
+check("tab: Reset in the edit window -> Check finds the table again (FAILED with NOPE)", row.text(RES).startswith("FAILED")
+      and l1.id() not in dlg._cs_edits, row.text(RES))
+# ---- target table typed in the table; the target scheme follows it
+row.setText(TT, "NOPE.BLDG_X")
+ed = dict(dlg._cs_edits.get(l1.id(), {}))
+set_dst("GIS4")
+row = row_of("buildings")
+check("tab: target table typed in place -> kept as an edit; another target scheme renames it too",
+      ed.get("table") == "NOPE.BLDG_X" and dlg._cs_edits[l1.id()]["table"] == "GIS4.BLDG_X" and row.text(TT) == "GIS4.BLDG_X"
+      and row.text(RES) == "EDITED - press Check", "%s %s %s" % (ed, dlg._cs_edits.get(l1.id()), row.text(TT)))
+row.setText(TT, "")
+check("tab: emptied target table -> back to the found name", row_of("buildings").text(TT) == "GIS4.BLDG"
+      and "table" not in dlg._cs_edits.get(l1.id(), {}), row_of("buildings").text(TT))
+set_dst("GIS2")
 dlg.cs_check()
 check("tab: Undo -> back on DEV", QgsDataSourceUri(l1.source()).param("stcfg") == "DEV"
       and QgsDataSourceUri(lq.source()).param("stcfg") == "DEV" and not dlg.btn_cs_undo.isEnabled())

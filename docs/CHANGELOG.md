@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3
+
+- **Change source tab, redesigned for moving a scheme at a time.** *From / To* are now **Source DB / Target DB**, and *owner* is **scheme** everywhere in the plugin.
+  - **Source scheme / Target scheme** drop-downs (one each): the source scheme lists only its layers; the target schemes are read from the target DB, the same name is chosen by default (in the target's case). Another target scheme renames every target table at once - the typed ones too - and inside query SQL.
+  - The layer table has six columns: **Layer, Source table, Source filter, Target table, Target filter, Result**. Target table and filter are shown **at once** (a preview: catalog reads only, nothing run on the target) and follow every choice: target DB and scheme, Oracle <-> PostgreSQL translation of filters and query layers, ticked domain fields.
+  - Only **Target table** and **Target filter** can be changed - double-click and type (e.g. a table with a suffix); a query layer's SQL in *Edit...*. A typed table no longer stops the domain values of its filter from being translated (each part typed is final on its own).
+  - **Result** shows Check's whole message (no longer cut at 150 characters); double-click it for a window.
+  - *Change* is now **Apply**.
+- Fix: a PostgreSQL SQL layer moved to Oracle got its source scheme in the SQL instead of the chosen one when only the case differed (`a` -> `A`).
+
 ## 2.2
 
 - **python-oracledb comes with the plugin.** The release zip carries python-oracledb 3.3.0 with cryptography 45.0.7, cffi 1.17.1 and pycparser 2.22 (for its thin mode) in `st_geometry_provider/ext/`, unpacked from the wheels in `vendor/` - for a QGIS without them (QGIS 4.4 on Windows: Python 3.12, 64-bit), e.g. in a closed network where `pip` is not an option. Nothing is installed: the folder is added to the end of Python's path only when `import oracledb` fails and the bundle matches the running Python (`ext/PYTHON_TAG`); QGIS's own packages always win, and uninstalling the plugin removes it. Versions chosen to also work with an older `cffi` / `typing_extensions` already on the path. *Run tests* says "(bundled with the plugin)". With another Python the bundle is ignored and the Qt OCI driver is used, as before.

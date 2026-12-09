@@ -117,8 +117,46 @@ def _pg_lit(s):
     return "'%s'" % s.replace("'", "''")
 
 
+# ------------------------------------------------------------------ live preview (the tab, before Check)
+_PREVIEW = [False]      # check() without test queries on the target: only catalog reads (cached)
+_CAT = {}               # catalog cache while previewing: cleared when the target changes and by Check
+
+
+def clear_cache():
+    _CAT.clear()
+
+
+def preview(layers, to_conn, mapping, from_conn=None, edits=None, domains=None):
+    """What Check would give - target table, query SQL, filter, domain values - without running anything on the
+    target (catalog reads only, cached). -> [(layer, new source, status, reason)]; status is not final."""
+    _PREVIEW[0] = True
+    try:
+        return check(layers, to_conn, mapping, from_conn, edits, domains)
+    finally:
+        _PREVIEW[0] = False
+
+
+def _cached(key, fn):
+    if not _PREVIEW[0]:
+        return fn()
+    if key not in _CAT:
+        _CAT[key] = fn()
+    return _CAT[key]
+
+
+def _ora_cols(conn, owner, table):
+    """{column: data type} of an Oracle table (cached while previewing)."""
+    return _cached(("ora", owner, table), lambda: {r[0]: r[1] for r in conn.fetchall(
+        "SELECT column_name, data_type FROM all_tab_columns WHERE owner = :o AND table_name = :t",
+        {"o": owner, "t": table})})
+
+
 def _pg_table_info(to, schema, table):
     """-> (columns {name: type}, geometry column or None, primary key column or None)."""
+    return _cached(("pg", tuple(to), schema, table), lambda: _pg_table_info_read(to, schema, table))
+
+
+def _pg_table_info_read(to, schema, table):
     cols = {r[0]: r[1] for r in pg_exec(to, "SELECT column_name, udt_name FROM information_schema.columns "
                                           "WHERE table_schema = %s AND table_name = %s" % (_pg_lit(schema), _pg_lit(table)))}
     geom = None
@@ -220,6 +258,40 @@ def owners(layers):
     return sorted(out - {""})
 
 
+def layer_scheme(l):
+    """The scheme (owner) of a layer's table; for a PostgreSQL SQL layer the one after its first FROM."""
+    u = QgsDataSourceUri(l.source())
+    s = u.schema().strip('"')
+    if not s and u.table().startswith("("):
+        rel = SC.first_relation(SC.unwrap_dbmanager(u.table()[1:-1]))
+        s = rel[0].strip('"') if rel else ""
+    return s
+
+
+def db_schemes(conn):
+    """Schemes of a database that hold spatial tables (Oracle: ST_GEOMETRY columns; PostgreSQL: PostGIS
+    geometry columns), sorted. [] when the database cannot be read (e.g. a connection written in a source)."""
+    kind = tuple(conn)[0]
+    if kind in ("uri", "pguri"):
+        return []
+    if is_pg(conn):
+        try:
+            rows = pg_exec(conn, "SELECT DISTINCT f_table_schema FROM geometry_columns ORDER BY 1")
+        except Exception:
+            rows = []
+        if not rows:
+            rows = pg_exec(conn, "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT LIKE "
+                                 "'pg\\_%' AND schema_name <> 'information_schema' ORDER BY 1")
+        return [r[0] for r in rows if r and r[0]]
+    c = B.get_backend(_target_conn_uri(conn)).acquire()
+    try:
+        rows = c.fetchall("SELECT DISTINCT owner FROM all_tab_columns WHERE data_type = 'ST_GEOMETRY' "
+                          "AND owner NOT IN ('SDE', 'SYS', 'SYSTEM', 'MDSYS') ORDER BY 1")
+    finally:
+        c.close()
+    return [r[0] for r in rows if r and r[0]]
+
+
 def default_owner(owner, from_conn, to_conn):
     """Same name; between Oracle and PostgreSQL in the other's case (GIS <-> gis)."""
     if from_conn is None or to_conn is None or is_pg(from_conn) == is_pg(to_conn):
@@ -309,8 +381,9 @@ def _target_conn_uri(to_conn):
     return u
 
 
-def _first_line(e, n=200):
-    return (str(e).splitlines() or [""])[0][:n]
+def _first_line(e, n=None):
+    """The message of an error on one line (whole: the tab shows it in full)."""
+    return " ".join(x.strip() for x in str(e).splitlines() if x.strip())
 
 
 def _missing(layer, cols):
@@ -323,9 +396,7 @@ def _st_validate(conn, l, src):
     """Check an ST Geometry source on the target. -> (source, status, reason)."""
     u = QgsDataSourceUri(src)
     owner, table, geom = u.schema().strip('"'), u.table().strip('"'), u.geometryColumn().strip('"')
-    cols = {r[0]: r[1] for r in conn.fetchall(
-        "SELECT column_name, data_type FROM all_tab_columns WHERE owner = :o AND table_name = :t",
-        {"o": owner, "t": table})}
+    cols = _ora_cols(conn, owner, table)
     if not cols:
         return src, FAIL, "table %s.%s not found (or no SELECT privilege)" % (owner, table)
     if not geom:                                       # from PostgreSQL: the ST_GEOMETRY column of the table
@@ -340,6 +411,8 @@ def _st_validate(conn, l, src):
     key = u.keyColumn().strip('"')
     if key and key not in cols:
         return src, FAIL, "key column %s missing" % key
+    if _PREVIEW[0]:
+        return src, OK, ""
     rel = '"%s"."%s"' % (owner, table)
     if u.sql():
         try:
@@ -378,18 +451,16 @@ def _pg_to_st(conn, l, to, mapping):
     table = old.table()
     if table.startswith("("):                          # PostgreSQL SQL layer -> plugin query layer
         sql = SC.case_names(SC.unwrap_dbmanager(table[1:-1].strip()), upper=True)
-        sql = map_owner_sql(sql, {k.upper(): v for k, v in mapping.items()})
+        sql = map_owner_sql(sql, dict({k.upper(): v for k, v in mapping.items()}, **mapping))   # gis -> GIS too
         targets = sorted(set(v for v in mapping.values() if v))
         if len(targets) == 1 and not re.search(r"\bWITH\b", sql, re.I):
             sql = SC.qualify(sql, targets[0])          # tables without owner (PostgreSQL search_path)
         rel = SC.first_relation(sql)
         if rel is None:
-            return u.uri(False), FAIL, "the query has no FROM owner.table - write the owner in its SQL"
+            return u.uri(False), FAIL, "the query has no FROM scheme.table - write the scheme in its SQL"
         owner, tbl = (x.strip('"') for x in rel)
         owner, tbl = owner.upper() if owner == owner.lower() else owner, tbl.upper() if tbl == tbl.lower() else tbl
-        cols = {r[0]: r[1] for r in conn.fetchall(
-            "SELECT column_name, data_type FROM all_tab_columns WHERE owner = :o AND table_name = :t",
-            {"o": owner, "t": tbl})}
+        cols = _ora_cols(conn, owner, tbl)
         geom = next((c for c, t in cols.items() if str(t).upper() == "ST_GEOMETRY"), None)
         if not cols or geom is None:
             return u.uri(False), FAIL, "table %s.%s with an ST_GEOMETRY column not found" % (owner, tbl)
@@ -485,10 +556,10 @@ def _to_pg(l, to, mapping, from_pg):
         test = "SELECT * FROM (%s) s LIMIT 0" % sql
     else:
         cols, geom, pk = _pg_table_info(to, schema, table)
-        if not cols:
-            return u.uri(False), FAIL, "table %s.%s not found (or no SELECT privilege)" % (schema, table)
-        if geom is None:
-            return u.uri(False), FAIL, "no geometry column in %s.%s" % (schema, table)
+        if not cols or geom is None:
+            u.setDataSource(schema, table, "", filt, "")      # the name it looked for, to edit
+            return u.uri(False), FAIL, ("table %s.%s not found (or no SELECT privilege)" if not cols
+                                        else "no geometry column in %s.%s") % (schema, table)
         if srcq:
             sql, key, g = _st_query_to_pg(l, to, mapping, schema, table, cols, geom, pk)
             u.setDataSource("", "(%s)" % sql, g, filt, key)
@@ -504,6 +575,8 @@ def _to_pg(l, to, mapping, from_pg):
         if old.srid():
             u.setSrid(old.srid())
     src = u.uri(False)
+    if _PREVIEW[0]:
+        return src, OK, ""
     try:
         pg_exec(to, test)
     except Exception as e:
@@ -557,19 +630,20 @@ def _with_edit(l, to, src, ov, conn):
     if filt is not None:
         u.setSql(filt.strip())
     if table and split_table(table) is None:
-        return u.uri(False), FAIL, "write the table as OWNER.TABLE"
+        return u.uri(False), FAIL, "write the table as SCHEME.TABLE"
     if pg:
         if sql:
             geom, key = u.geometryColumn(), u.keyColumn()
             if not geom or not key:
                 rel = SC.first_relation(sql)
                 if rel is None:
-                    return u.uri(False), FAIL, "the query has no FROM owner.table"
+                    return u.uri(False), FAIL, "the query has no FROM scheme.table"
                 cols, g, pk = _pg_table_info(to, rel[0].strip('"'), rel[1].strip('"'))
                 geom, key = geom or g or "", key or pk or ""
             u.setDataSource("", "(%s)" % sql, geom, u.sql(), key)
         elif table:
             sch, tb = split_table(table)
+            u.setDataSource(sch, tb, u.geometryColumn(), u.sql(), u.keyColumn())
             cols, geom, pk = _pg_table_info(to, sch, tb)
             if not cols:
                 return u.uri(False), FAIL, "table %s.%s not found (or no SELECT privilege)" % (sch, tb)
@@ -586,7 +660,7 @@ def _with_edit(l, to, src, ov, conn):
         if not u.table():
             rel = SC.first_relation(sql)
             if rel is None:
-                return u.uri(False), FAIL, "the query has no FROM owner.table"
+                return u.uri(False), FAIL, "the query has no FROM scheme.table"
             own, tb = (x.strip('"') for x in rel)
             u.setDataSource(own.upper() if own == own.lower() else own, tb.upper() if tb == tb.lower() else tb,
                             "", u.sql(), "")
@@ -596,6 +670,8 @@ def _with_edit(l, to, src, ov, conn):
 def _pg_validate(l, to, u):
     """A PostgreSQL source run on the target (no rows read)."""
     src = u.uri(False)
+    if _PREVIEW[0]:
+        return src, OK, ""
     is_sql = u.table().startswith("(")
     if is_sql:
         body = u.table()[1:-1]
@@ -667,9 +743,16 @@ def _layer_model(l, src, to_conn, tconn, ctx):
     return ctx["models"][key]
 
 
+def _edited_parts(ov):
+    """Parts of a layer typed by the user (final - not translated again): table, sql, filter."""
+    ov = ov or {}
+    return {k for k in ("table", "sql") if (ov.get(k) or "").strip()} | ({"filter"} if ov.get("filter") is not None else set())
+
+
 def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     """Codes <-> descriptions for one checked layer: its filter / query SQL in the new source (checked again
-    on the target), and a preview of its style. Keeps the plan in domains['plans']."""
+    on the target), and a preview of its style. Keeps the plan in domains['plans']. edited: the parts typed by
+    the user (their values are final)."""
     from . import domconv as DC
     if not src:
         return src, st, why
@@ -696,30 +779,30 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     lf = [f.name() for f in l.fields()]
     # every ticked field of the table: a query layer's SQL uses table columns the layer does not show
     conv = DC.Converter(model, domains.get("fields", ()), domains.get("dir", DC.C2D), lf)
-    if not conv.fields or (failed and edited):
+    if not conv.fields:
         return src, st, why
     n, warns = 0, []
     u = QgsDataSourceUri(src)
     sql_changed = False
-    if not edited:                                     # values typed in Edit... are final
-        if u.sql():
-            new, k, w = conv.text(u.sql(), sql=True)
-            n, warns, sql_changed = n + k, warns + w, sql_changed or bool(k)
-            if k:
-                u.setSql(new)
-        if u.hasParam("stquery") and u.param("stquery"):
-            new, k, w = conv.text(QF.decode(u.param("stquery")), sql=True)
-            n, warns = n + k, warns + w
-            if k:
-                u.removeParam("stquery")
-                u.setParam("stquery", QF.encode(new))
-                sql_changed = True
-        if u.table().startswith("("):
-            new, k, w = conv.text(u.table()[1:-1], sql=True)
-            n, warns = n + k, warns + w
-            if k:
-                u.setDataSource(u.schema(), "(%s)" % new, u.geometryColumn(), u.sql(), u.keyColumn())
-                sql_changed = True
+    # values typed by the user are final: only the other parts are translated
+    if u.sql() and "filter" not in edited:
+        new, k, w = conv.text(u.sql(), sql=True)
+        n, warns, sql_changed = n + k, warns + w, sql_changed or bool(k)
+        if k:
+            u.setSql(new)
+    if u.hasParam("stquery") and u.param("stquery") and "sql" not in edited:
+        new, k, w = conv.text(QF.decode(u.param("stquery")), sql=True)
+        n, warns = n + k, warns + w
+        if k:
+            u.removeParam("stquery")
+            u.setParam("stquery", QF.encode(new))
+            sql_changed = True
+    if u.table().startswith("(") and "sql" not in edited:
+        new, k, w = conv.text(u.table()[1:-1], sql=True)
+        n, warns = n + k, warns + w
+        if k:
+            u.setDataSource(u.schema(), "(%s)" % new, u.geometryColumn(), u.sql(), u.keyColumn())
+            sql_changed = True
     if provider_of(src) == PROVIDER_KEY:              # value maps only where the field keeps codes
         cur = set(x for x in (u.param(DESC_PARAM).split(",") if u.hasParam(DESC_PARAM) else []) if x)
         cur = (cur | conv.fields) if conv.dir == DC.C2D else (cur - conv.fields)
@@ -729,7 +812,7 @@ def _domain_step(l, src, st, why, to_conn, tconn, domains, edited, ctx):
     new_src = u.uri(False)
     if failed and not sql_changed:                     # the failure is not about domain values
         return src, st, why
-    if not edited and new_src != src and sql_changed:
+    if new_src != src and sql_changed:
         new_src, st2, why2 = (_pg_validate(l, to_conn, QgsDataSourceUri(new_src)) if is_pg(to_conn)
                               else _st_validate(tconn, l, new_src))
         if st2 == FAIL:
@@ -764,7 +847,7 @@ def check(layers, to_conn, mapping, from_conn=None, edits=None, domains=None):
     edits = edits or {}
     if domains is not None:
         domains["plans"], domains["found"], domains["subtype"] = {}, {}, set()
-    ctx = {"conns": {}, "close": [], "models": {}}
+    ctx = {"conns": {}, "close": [], "models": _CAT.setdefault("models", {}) if _PREVIEW[0] else {}}
     try:
         return _check(layers, to_conn, mapping, from_conn, edits, domains, ctx)
     finally:
@@ -793,7 +876,7 @@ def _check(layers, to_conn, mapping, from_conn, edits, domains, ctx):
                 except Exception as e:
                     st, why = FAIL, _first_line(e)
             if domains is not None:
-                src, st, why = _domain_step(l, src, st, why, to_conn, None, domains, l.id() in edits, ctx)
+                src, st, why = _domain_step(l, src, st, why, to_conn, None, domains, _edited_parts(edits.get(l.id())), ctx)
             out.append((l, src, st, why))
         return out
     be = B.get_backend(_target_conn_uri(to_conn))
@@ -815,7 +898,7 @@ def _check(layers, to_conn, mapping, from_conn, edits, domains, ctx):
                 except Exception as e:
                     st, why = FAIL, _first_line(e)
             if domains is not None:
-                src, st, why = _domain_step(l, src, st, why, to_conn, conn, domains, l.id() in edits, ctx)
+                src, st, why = _domain_step(l, src, st, why, to_conn, conn, domains, _edited_parts(edits.get(l.id())), ctx)
             out.append((l, src, st, why))
     finally:
         conn.close()

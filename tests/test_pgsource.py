@@ -256,32 +256,48 @@ froms = [dlg.cs_from.itemText(i) for i in range(dlg.cs_from.count())]
 check("tab: To lists ST connections, saved PostgreSQL connections and pg_service.conf services; From the PG one",
       "PGPROD   [PostgreSQL]" in tos and "service gis_svc   [PostgreSQL]" in tos and any("DEV" in t for t in tos)
       and any("PGPROD" in t and "(2 layers)" in t for t in froms), "%s %s" % (tos, froms))
+L0, TT, TF, RES = dlg.CS_LAYER, dlg.CS_TTAB, dlg.CS_TFILT, dlg.CS_RES
+
+
+def set_dst(name):
+    i = dlg.cs_dst_scheme.findData(name)
+    if i < 0:
+        dlg.cs_dst_scheme.addItem(name, name)
+        i = dlg.cs_dst_scheme.count() - 1
+    dlg.cs_dst_scheme.setCurrentIndex(i)
+
+
 dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("cfg", "DEV")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("pg", "PGPROD")))
-o1 = dlg.cs_owners.item(0, 1).text()
+o1 = dlg.cs_dst_scheme.currentData()
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "PROD")))
-o2 = dlg.cs_owners.item(0, 1).text()
+o2 = dlg.cs_dst_scheme.currentData()
+check("tab: target scheme follows the target's case (GIS -> gis -> GIS)", o1 == "gis" and o2 == "GIS", "%s %s" % (o1, o2))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("pg", "PGPROD")))
-dlg.cs_owners.item(0, 1).setText("a")
-dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("pgsvc", "gis_svc")))
-o3 = dlg.cs_owners.item(0, 1).text()
-check("tab: New owner follows the target's case (GIS -> gis -> GIS); a typed name is kept", o1 == "gis" and o2 == "GIS"
-      and o3 == "a", "%s %s %s" % (o1, o2, o3))
-dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("pg", "PGPROD")))
-items = dlg._cs_items()
-for it in items:
-    if it.text(1) != "buildings":
-        it.setCheckState(0, DL.C.qenum(DL.Qt, "CheckState", "Unchecked"))
+set_dst("a")
+row = next(it for it in dlg._cs_items() if it.text(L0) == "buildings")
+check("tab: Oracle -> PostgreSQL translated live (before Check): table a.bldg, filter in PostgreSQL's case",
+      row.text(TT) == "a.bldg" and row.text(TF) == '"height" > 10' and row.text(RES) == "",
+      "%s | %s | %s" % (row.text(TT), row.text(TF), row.text(RES)))
+for it in dlg._cs_items():
+    if it.text(L0) != "buildings":
+        it.setCheckState(L0, DL.C.qenum(DL.Qt, "CheckState", "Unchecked"))
 dlg.cs_check()
-row = next(it for it in dlg._cs_items() if it.text(1) == "buildings")
-check("tab: Check ST -> PostgreSQL shows the new table a.bldg and OK; Change enabled",
-      row.text(2) == "a.bldg" and row.text(3).startswith("OK") and dlg.btn_cs_apply.isEnabled(), "%s %s" % (row.text(2), row.text(3)))
+row = next(it for it in dlg._cs_items() if it.text(L0) == "buildings")
+check("tab: Check ST -> PostgreSQL shows the new table a.bldg and OK; Apply enabled",
+      row.text(TT) == "a.bldg" and row.text(RES).startswith("OK") and dlg.btn_cs_apply.isEnabled(),
+      "%s %s" % (row.text(TT), row.text(RES)))
 dlg.cs_from.setCurrentIndex(dlg.cs_find(dlg.cs_from, ("pg", "PGPROD")))
 dlg.cs_to.setCurrentIndex(dlg.cs_find(dlg.cs_to, ("cfg", "DEV")))
-dlg.cs_owners.item(0, 1).setText("GIS")
+q = next(it for it in dlg._cs_items() if it.text(L0) == "pg query")
+check("tab: PostgreSQL -> Oracle: a SQL layer's query translated live into the target table column",
+      [dlg.cs_src_scheme.itemText(i) for i in range(dlg.cs_src_scheme.count())] == ["a (2 layers)"]
+      and dlg.cs_dst_scheme.currentData() == "A" and "from A.bldg" in q.text(TT).replace('"', ""),
+      "%s | %s" % (q.text(TT), dlg.cs_dst_scheme.currentData()))
+set_dst("GIS")
 dlg.cs_check()
 dlg.cs_apply()
-check("tab: PostgreSQL -> ST Geometry: Check + Change moves the PG layers (plain + SQL), Undo enabled",
+check("tab: PostgreSQL -> ST Geometry: Check + Apply moves the PG layers (plain + SQL), Undo enabled",
       lp.providerType() == "stgeometry" and lp.isValid() and dlg.btn_cs_undo.isEnabled(), dlg.status.text())
 dlg.cs_undo()
 check("tab: Undo -> back on PostgreSQL", lp.providerType() == "postgres" and lps.providerType() == "postgres")

@@ -202,8 +202,11 @@ check("tab: domain fields listed from the loaded layers", {"LANDUSE", "ZONE"} <=
 dlg._cs_dom_toggle()
 check("tab: Select all ticks every field", set(dlg.cs_dom.ticked()) == set(dlg.cs_dom.keys()),
       dlg.cs_dom.lineEdit().text())
+live = next(it for it in dlg._cs_items() if it.data(0, dlg._CS_ROLE) == la.id())
+check("tab: ticked fields -> the target filter is translated at once (before Check)",
+      live.text(dlg.CS_TFILT) == L1 and live.text(dlg.CS_SFILT) == '"LANDUSE" = 1', live.text(dlg.CS_TFILT))
 r = dlg.cs_check()
-row = {it.data(0, dlg._CS_ROLE): it.text(3) for it in dlg._cs_items()}
+row = {it.data(0, dlg._CS_ROLE): it.text(dlg.CS_RES) for it in dlg._cs_items()}
 check("tab: Check shows the domain changes, subtype marked in the list",
       "domains:" in row.get(la.id(), "") and any("(subtype)" in dlg.cs_dom.model().item(k).text()
                                                  for k in range(dlg.cs_dom.model().rowCount())), row.get(la.id()))

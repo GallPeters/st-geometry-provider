@@ -123,7 +123,7 @@ def edit_target(parent, name, vals):
     lay = QVBoxLayout(d)
     grid = QGridLayout()
     table = QLineEdit(vals.get("table", ""))
-    table.setToolTip("Table on the new connection: OWNER.TABLE (empty for a PostgreSQL SQL layer).")
+    table.setToolTip("Table on the target DB: SCHEME.TABLE (empty for a PostgreSQL SQL layer).")
     filt = QLineEdit(vals.get("filter", ""))
     filt.setToolTip("Layer filter on the new connection (SQL of that database).")
     grid.addWidget(QLabel("Table:"), 0, 0)
@@ -334,7 +334,7 @@ class AddLayerDialog(QDialog):
 
     TIPS = {
         "conn_combo": "Oracle connection: from connections.json or from QGIS (Browser > Oracle).",
-        "search": "Filter the table list by owner or table name.",
+        "search": "Filter the table list by scheme or table name.",
         "btn_list": "List the ST_GEOMETRY tables of this connection (limited to the schemas in connections.json).",
         "tree": "Tables with an ST_GEOMETRY column. Select one or more; double-click adds a table.",
         "chk_2d": "Load without Z / M values: smaller and faster. Fixed for the layer once it is added.",
@@ -350,25 +350,29 @@ class AddLayerDialog(QDialog):
         "btn_fast": "Set parallel sessions and plain scan back to their defaults (the fastest values).",
         "btn_test": "Check the table selected in the Layers tab on the database and report any problem. "
                     "Select features on the map first to check where they are drawn.",
-        "cs_from": "Connection the project's ST Geometry / PostgreSQL layers use now (number of layers).",
-        "cs_to": "Connection to move those layers to: ST Geometry (connections.json, Oracle) or PostgreSQL "
-                 "(saved connections, pg_service.conf services).",
-        "cs_owners": "Owner (schema) of the layers -> owner on the new connection. Change a name when it differs. "
-                     "Between Oracle and PostgreSQL the case is converted (gis <-> GIS), tables too.",
-        "btn_cs_check": "Check on the new connection that every layer will work. Nothing is changed.",
+        "cs_from": "Source DB: the connection the project's ST Geometry / PostgreSQL layers use now (number of layers).",
+        "cs_to": "Target DB: the connection to move those layers to - ST Geometry (connections.json, Oracle) or "
+                 "PostgreSQL (saved connections, pg_service.conf services). Oracle <-> PostgreSQL: tables, filters "
+                 "and query layers are translated at once.",
+        "cs_src_scheme": "Source scheme: only the layers of this scheme are listed (number of layers).",
+        "cs_dst_scheme": "Target scheme, read from the target DB: every target table gets it (also the ones typed in). "
+                         "Between Oracle and PostgreSQL the case is converted (gis <-> GIS), tables too.",
+        "btn_cs_check": "Check on the target DB that every ticked layer will work. Nothing is changed.",
         "btn_cs_apply": "Move the layers that passed the check. Name, style, labels, filter and query are kept.",
         "btn_cs_undo": "Put the layers back on their previous connection.",
-        "cs_result": "The layers of the From connection - all ticked; untick the ones to leave where they are. "
-                     "Shows the result of Check / Change for each layer.",
-        "btn_cs_edit": "Change the selected layer's table, query SQL or filter on the new connection by hand "
-                       "(also: double-click a row) - then press Check again to test it.",
+        "cs_result": "The layers of the source scheme - all ticked; untick the ones to leave where they are. "
+                     "Target table and Target filter show what each layer gets (double-click to type another, "
+                     "e.g. a table with a suffix); a query layer's SQL is fixed in Edit.... Result: Check / Apply "
+                     "for each layer (double-click for the full text).",
+        "btn_cs_edit": "Change the selected layer's target table, query SQL or filter by hand "
+                       "(a query layer: also double-click its target table) - then press Check to test it.",
         "btn_cs_all": "One click ticks all layers; when all are ticked, a click unticks them all.",
         "cs_dom_dir": "Domain values: the new database keeps descriptions where this one keeps codes, or the "
                       "other way round. The ticked fields' values in filters, query SQL, rules, labels and "
                       "data-defined properties are changed with the layers.",
         "cs_dom": "Fields with a domain (or the subtype field) in the layers. Tick the fields whose values "
-                  "the new database keeps the other way (code / description). Filled from the loaded layers "
-                  "and by Check.",
+                  "the target DB keeps the other way (code / description): the target filters and query SQL "
+                  "change at once.",
         "btn_cs_dom_all": "Tick all domain fields; when all are ticked, untick them all.",
         "sch_search": "Filter feature classes, tables and domains by name.",
         "btn_sch_refresh": "Read the geodatabase scheme from the database again.",
@@ -417,7 +421,7 @@ class AddLayerDialog(QDialog):
         lay.addLayout(row)
 
         self.tree = QTreeWidget()
-        self.tree.setHeaderLabels(["Owner", "Table", "Geometry column", "Rows (stats)"])
+        self.tree.setHeaderLabels(["Scheme", "Table", "Geometry column", "Rows (stats)"])
         self.tree.setSelectionMode(C.qenum(QAbstractItemView, "SelectionMode", "ExtendedSelection"))
         self.tree.setRootIsDecorated(False)
         self.tree.setSortingEnabled(True)
@@ -461,42 +465,49 @@ class AddLayerDialog(QDialog):
         self.geom_as.setVisible(on)
 
     # ------------------------------------------------------------------ tab 3: change source
+    # columns of the layer table
+    CS_LAYER, CS_STAB, CS_SFILT, CS_TTAB, CS_TFILT, CS_RES = range(6)
+    CS_HEADERS = ["Layer", "Source table", "Source filter", "Target table", "Target filter", "Result"]
+
     def _source_tab(self):
         w = QWidget()
         lay = QVBoxLayout(w)
         grid = QGridLayout()
         self.cs_from = QComboBox()
         self.cs_to = QComboBox()
-        grid.addWidget(self._label("From:", "cs_from"), 0, 0)
+        self.cs_src_scheme = QComboBox()
+        self.cs_dst_scheme = QComboBox()
+        grid.addWidget(self._label("Source DB:", "cs_from"), 0, 0)
         grid.addWidget(self.cs_from, 0, 1)
-        grid.addWidget(self._label("To:", "cs_to"), 1, 0)
+        grid.addWidget(self._label("Source scheme:", "cs_src_scheme"), 0, 2)
+        grid.addWidget(self.cs_src_scheme, 0, 3)
+        grid.addWidget(self._label("Target DB:", "cs_to"), 1, 0)
         grid.addWidget(self.cs_to, 1, 1)
-        grid.setColumnStretch(1, 1)
+        grid.addWidget(self._label("Target scheme:", "cs_dst_scheme"), 1, 2)
+        grid.addWidget(self.cs_dst_scheme, 1, 3)
+        grid.setColumnStretch(1, 2)
+        grid.setColumnStretch(3, 1)
         lay.addLayout(grid)
-        self.cs_owners = QTableWidget(0, 2)
-        self.cs_owners.setHorizontalHeaderLabels(["Owner", "New owner"])
-        self.cs_owners.verticalHeader().setVisible(False)
-        self.cs_owners.horizontalHeader().setStretchLastSection(True)
-        self.cs_owners.setMaximumHeight(110)
-        lay.addWidget(self.cs_owners)
         drow = QHBoxLayout()
         self.cs_dom_dir = QComboBox()
         self.cs_dom_dir.addItem("Codes -> descriptions", "c2d")
         self.cs_dom_dir.addItem("Descriptions -> codes", "d2c")
         drow.addWidget(self._label("Domain values:", "cs_dom_dir"))
         drow.addWidget(self.cs_dom_dir)
-        self.cs_dom = CheckCombo(w, "no domain fields (press Check)")
-        self.cs_dom.changed = self._cs_invalidate
+        self.cs_dom = CheckCombo(w, "no domain fields")
+        self.cs_dom.changed = self._cs_dom_changed
         drow.addWidget(self.cs_dom, 1)
         self.btn_cs_dom_all = QPushButton("Select / Clear all")
         self.btn_cs_dom_all.clicked.connect(self._cs_dom_toggle)
         drow.addWidget(self.btn_cs_dom_all)
         lay.addLayout(drow)
-        self._cs_domains = None                      # the dict the last Check filled (plans for Change)
-        self.cs_dom_dir.currentIndexChanged.connect(self._cs_invalidate)
+        self._cs_domains = None                      # the dict the last Check filled (plans for Apply)
+        self.cs_dom_dir.currentIndexChanged.connect(self._cs_dom_changed)
         self.cs_result = QTreeWidget()
-        self.cs_result.setHeaderLabels(["", "Layer", "Table", "Result"])
+        self.cs_result.setHeaderLabels(self.CS_HEADERS)
         self.cs_result.setRootIsDecorated(False)
+        self.cs_result.setEditTriggers(C.qenum(QAbstractItemView, "EditTrigger", "NoEditTriggers"))
+        self.cs_result.setTextElideMode(C.qenum(Qt, "TextElideMode", "ElideNone"))
         lay.addWidget(self.cs_result, 1)
         btns = QHBoxLayout()
         self.btn_cs_all = QPushButton("Select / Clear all")
@@ -506,7 +517,7 @@ class AddLayerDialog(QDialog):
         self.btn_cs_edit.clicked.connect(lambda: self.cs_edit())
         btns.addWidget(self.btn_cs_edit)
         self.btn_cs_check = QPushButton("Check")
-        self.btn_cs_apply = QPushButton("Change")
+        self.btn_cs_apply = QPushButton("Apply")
         self.btn_cs_undo = QPushButton("Undo")
         self.btn_cs_apply.setEnabled(False)
         self.btn_cs_undo.setEnabled(False)
@@ -517,19 +528,22 @@ class AddLayerDialog(QDialog):
         self._cs_checked = None
         self._cs_undo = []
         self._cs_edits = {}                          # layer id -> {table, sql, filter} typed by the user
-        self._cs_last = {}                           # layer id -> new source found by the last Check
-        self.cs_result.itemDoubleClicked.connect(lambda it, col: self.cs_edit(it))
+        self._cs_last = {}                           # layer id -> new source of the last preview / Check
+        self._cs_schemes = {}                        # target connection -> its schemes (read once)
+        self._cs_prev_dst = None                     # target scheme before the last change
+        self.cs_result.itemDoubleClicked.connect(self._cs_double_click)
         self.cs_from.currentIndexChanged.connect(self._cs_from_changed)
         self.cs_to.currentIndexChanged.connect(self._cs_to_changed)
-        self.cs_owners.itemChanged.connect(self._cs_invalidate)
-        self.cs_result.itemChanged.connect(self._cs_tick_changed)        # a layer ticked / unticked
+        self.cs_src_scheme.currentIndexChanged.connect(self._cs_src_scheme_changed)
+        self.cs_dst_scheme.currentIndexChanged.connect(self._cs_dst_scheme_changed)
+        self.cs_result.itemChanged.connect(self._cs_item_changed)        # tick, or a target cell typed in
         self.btn_cs_check.clicked.connect(self.cs_check)
         self.btn_cs_apply.clicked.connect(self.cs_apply)
         self.btn_cs_undo.clicked.connect(self.cs_undo)
         return w
 
     def cs_refresh(self):
-        """From: the connections the project's ST layers use; To: every connection."""
+        """Source DB: the connections the project's layers use; Target DB: every connection."""
         from . import changesource as CS
         cur_from, cur_to = self.cs_from.currentData(), self.cs_to.currentData()
         self.cs_from.blockSignals(True)
@@ -552,6 +566,7 @@ class AddLayerDialog(QDialog):
                 cb.setCurrentIndex(i)
         self.cs_from.blockSignals(False)
         self.cs_to.blockSignals(False)
+        self._cs_fill_dst_schemes()
         self._cs_from_changed()
 
     @staticmethod
@@ -565,23 +580,36 @@ class AddLayerDialog(QDialog):
                 return i
         return -1
 
-    def _cs_layers(self):
-        from . import changesource as CS
-        d = self.cs_from.currentData()                 # Qt may hand the (kind, name) pair back as a list
-        return CS.connections_in_project().get(tuple(d) if d else None, [])
+    @staticmethod
+    def _cs_conn(cb):
+        d = cb.currentData()
+        return tuple(d) if d else None
 
-    def _cs_dom_fill(self, found=None, subtype=()):
-        """The domain field list: fields of the loaded layers (and what Check found); ticks kept."""
+    def _cs_conn_layers(self):
+        """Every layer of the source DB."""
         from . import changesource as CS
-        layers = self._cs_layers()
-        known = CS.domain_fields(layers)
+        return CS.connections_in_project().get(self._cs_conn(self.cs_from), [])
+
+    def _cs_layers(self):
+        """The layers of the source DB in the chosen source scheme (the rows of the table)."""
+        from . import changesource as CS
+        sch = self.cs_src_scheme.currentData()
+        return [l for l in self._cs_conn_layers() if sch is None or CS.layer_scheme(l) == sch]
+
+    # ---- domain values
+    def _cs_dom_fill(self, found=None, subtype=()):
+        """The domain field list: fields of the shown layers (and what a preview / Check found); ticks kept."""
+        from . import changesource as CS
+        known = CS.domain_fields(self._cs_layers())
         for f, names in (found or {}).items():
             lst = known.setdefault(f, [])
             lst.extend(n for n in names if n not in lst)
         ticked = set(self.cs_dom.ticked())
         items = [(f, "%s%s - %d layer%s" % (f, " (subtype)" if f in subtype else "", len(n), "" if len(n) == 1 else "s"))
                  for f, n in sorted(known.items())]
-        self.cs_dom.set_items(items, ticked)
+        m = self.cs_dom.model()
+        if [(k, m.item(i).text()) for i, k in enumerate(self.cs_dom.keys())] != items:   # unchanged: the open
+            self.cs_dom.set_items(items, ticked)                                          # list is left alone
         self.btn_cs_dom_all.setEnabled(bool(items))
 
     def _cs_dom_toggle(self):
@@ -589,92 +617,257 @@ class AddLayerDialog(QDialog):
         self.cs_dom.set_ticked([] if keys and set(self.cs_dom.ticked()) == set(keys) else keys)
 
     def _cs_dom_request(self):
-        """{"dir", "fields"} for check(); fields empty: only fill the list."""
+        """{"dir", "fields"} for check() / preview(); fields empty: only fill the list."""
         return {"dir": self.cs_dom_dir.currentData() or "c2d", "fields": list(self.cs_dom.ticked())}
 
+    def _cs_dom_changed(self, *_):
+        """Ticked fields / direction: the target filters and query SQL follow at once."""
+        self._cs_invalidate()
+        self._cs_preview()
+
+    # ---- connections and schemes
     def _cs_from_changed(self, *_):
         from . import changesource as CS
         self._cs_edits, self._cs_last = {}, {}
+        counts = {}
+        for l in self._cs_conn_layers():
+            s = CS.layer_scheme(l)
+            counts[s] = counts.get(s, 0) + 1
+        cur = self.cs_src_scheme.currentData()
+        self.cs_src_scheme.blockSignals(True)
+        self.cs_src_scheme.clear()
+        for s in sorted(counts):
+            self.cs_src_scheme.addItem("%s (%d layer%s)" % (s or "(none)", counts[s], "" if counts[s] == 1 else "s"), s)
+        i = self.cs_src_scheme.findData(cur) if cur is not None else -1
+        self.cs_src_scheme.setCurrentIndex(i if i >= 0 else 0)
+        self.cs_src_scheme.blockSignals(False)
+        self._cs_src_scheme_changed()
+
+    def _cs_src_scheme_changed(self, *_):
+        """Only the layers of the chosen scheme are listed; the target scheme follows (same name)."""
+        self._cs_select_dst_default()
+        self._cs_fill_rows()
         self._cs_dom_fill()
-        self.cs_owners.blockSignals(True)
-        self.cs_owners.setRowCount(0)
-        for o in CS.owners(self._cs_layers()):
-            r = self.cs_owners.rowCount()
-            self.cs_owners.insertRow(r)
-            a = QTableWidgetItem(o)
-            a.setFlags(a.flags() & ~C.qenum(Qt, "ItemFlag", "ItemIsEditable"))
-            self.cs_owners.setItem(r, 0, a)
-            self.cs_owners.setItem(r, 1, QTableWidgetItem(CS.default_owner(o, self._cs_conn(self.cs_from),
-                                                                           self._cs_conn(self.cs_to))))
-        self.cs_owners.blockSignals(False)
         self._cs_invalidate()
-        self.cs_result.blockSignals(True)
-        self.cs_result.clear()
-        checkable = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable")
-        for l in self._cs_layers():                        # every layer of the connection, ticked
-            u = QgsDataSourceUri(l.source())
-            it = QTreeWidgetItem(self.cs_result, ["", l.name(), self._cs_table(u), ""])
-            it.setFlags(it.flags() | checkable)
-            it.setCheckState(0, C.qenum(Qt, "CheckState", "Checked"))
-            it.setData(0, self._CS_ROLE, l.id())
-        self.cs_result.blockSignals(False)
-        for i in range(4):
-            self.cs_result.resizeColumnToContents(i)
-        self._cs_all_text()
+        self._cs_preview()
 
-    @staticmethod
-    def _cs_conn(cb):
-        d = cb.currentData()
-        return tuple(d) if d else None
+    def _cs_fill_dst_schemes(self):
+        """Target schemes read from the target DB (once per connection)."""
+        from . import changesource as CS
+        to = self._cs_conn(self.cs_to)
+        names = []
+        if to is not None:
+            if to not in self._cs_schemes:
+                try:
+                    with _Busy():
+                        self._cs_schemes[to] = CS.db_schemes(to)
+                except Exception as e:
+                    self._cs_schemes[to] = []
+                    self.status.setText("Schemes of the target DB not read: %s" % str(e).splitlines()[0][:200])
+            names = self._cs_schemes[to]
+        self.cs_dst_scheme.blockSignals(True)
+        self.cs_dst_scheme.clear()
+        for n in names:
+            self.cs_dst_scheme.addItem(n, n)
+        self.cs_dst_scheme.blockSignals(False)
 
-    @staticmethod
-    def _cs_table(u):
-        if u.table().startswith("(") or (u.hasParam("stquery") and u.param("stquery")):
-            return "%s.%s (query)" % (u.schema(), u.table()) if u.schema() else "(query)"
-        return "%s.%s" % (u.schema(), u.table())
+    def _cs_select_dst_default(self):
+        """The target scheme named like the source scheme (in the target's case); added when the target DB
+        does not list it (no catalog access)."""
+        from . import changesource as CS
+        src = self.cs_src_scheme.currentData()
+        if not src:
+            self._cs_prev_dst = self.cs_dst_scheme.currentData()
+            return
+        want = CS.default_owner(src, self._cs_conn(self.cs_from), self._cs_conn(self.cs_to))
+        self.cs_dst_scheme.blockSignals(True)
+        i = next((k for k in range(self.cs_dst_scheme.count())
+                  if (self.cs_dst_scheme.itemData(k) or "").lower() == want.lower()), -1)
+        if i < 0:
+            self.cs_dst_scheme.addItem(want, want)
+            i = self.cs_dst_scheme.count() - 1
+        self.cs_dst_scheme.setCurrentIndex(i)
+        self.cs_dst_scheme.blockSignals(False)
+        self._cs_prev_dst = self.cs_dst_scheme.currentData()
 
     def _cs_to_changed(self, *_):
-        """New owner names that were not typed in follow the target's case (Oracle GIS <-> PostgreSQL gis)."""
+        """Another target DB: its schemes, the same-named target scheme, a new preview (Oracle <-> PostgreSQL:
+        tables, filters and query layers translated at once). Edits named tables of the previous DB: cleared."""
         from . import changesource as CS
-        if self._cs_edits:                           # edits name tables of the previous target
-            self._cs_edits, self._cs_last = {}, {}
-            for it in self._cs_items():
-                it.setText(3, "")
-        f, t = self._cs_conn(self.cs_from), self._cs_conn(self.cs_to)
-        self.cs_owners.blockSignals(True)
-        for r in range(self.cs_owners.rowCount()):
-            a, b = self.cs_owners.item(r, 0), self.cs_owners.item(r, 1)
-            if a is not None and b is not None and b.text().upper() == a.text().upper():
-                b.setText(CS.default_owner(a.text(), f, t))
-        self.cs_owners.blockSignals(False)
+        CS.clear_cache()
+        self._cs_edits = {}
+        self._cs_fill_dst_schemes()
+        self._cs_select_dst_default()
         self._cs_invalidate()
+        self._cs_preview()
+
+    def _cs_dst_scheme_changed(self, *_):
+        """Another target scheme: every target table (also the typed ones) gets it."""
+        from . import changesource as CS
+        old, new = self._cs_prev_dst, self.cs_dst_scheme.currentData()
+        self._cs_prev_dst = new
+        if old and new and old != new:
+            for ed in self._cs_edits.values():
+                t = CS.split_table(ed.get("table") or "")
+                if t and t[0].lower() == old.lower():
+                    ed["table"] = "%s.%s" % (new, t[1])
+                if ed.get("sql"):
+                    ed["sql"] = CS.map_owner_sql(ed["sql"], {old: new})
+        self._cs_invalidate()
+        self._cs_preview()
+
+    def _cs_mapping(self):
+        a, b = self.cs_src_scheme.currentData(), self.cs_dst_scheme.currentData()
+        return {a: b} if a and b else {}
+
+    # ---- the layer table
+    _CS_ROLE = Qt.ItemDataRole.UserRole + 11 if hasattr(Qt, "ItemDataRole") else Qt.UserRole + 11
+    _CS_QUERY = _CS_ROLE + 1                         # the row is a query layer (its SQL is edited in Edit...)
+
+    def _cs_items(self):
+        return [self.cs_result.topLevelItem(i) for i in range(self.cs_result.topLevelItemCount())]
+
+    def _cs_row(self, lid):
+        return next((it for it in self._cs_items() if it.data(self.CS_LAYER, self._CS_ROLE) == lid), None)
+
+    @staticmethod
+    def _cs_flat(text):
+        return " ".join((text or "").split())
+
+    def _cs_set(self, it, col, text, full=None):
+        it.setText(col, self._cs_flat(text) if col in (self.CS_STAB, self.CS_TTAB) else (text or ""))
+        it.setToolTip(col, full if full is not None else (text or ""))
+
+    def _cs_fill_rows(self):
+        """One row per layer of the chosen scheme, ticked: its source table (query SQL) and filter."""
+        from . import changesource as CS
+        self.cs_result.blockSignals(True)
+        self.cs_result.clear()
+        flags = C.qenum(Qt, "ItemFlag", "ItemIsUserCheckable") | C.qenum(Qt, "ItemFlag", "ItemIsEditable")
+        for l in self._cs_layers():
+            v = CS.edit_values(l, "")
+            it = QTreeWidgetItem(self.cs_result, [l.name()] + [""] * 5)
+            it.setFlags(it.flags() | flags)
+            it.setCheckState(self.CS_LAYER, C.qenum(Qt, "CheckState", "Checked"))
+            it.setData(self.CS_LAYER, self._CS_ROLE, l.id())
+            it.setData(self.CS_LAYER, self._CS_QUERY, bool(v["query"]))
+            self._cs_set(it, self.CS_STAB, v["sql"] if v["query"] and v["sql"] else v["table"])
+            self._cs_set(it, self.CS_SFILT, v["filter"])
+        self.cs_result.blockSignals(False)
+        self._cs_fit()
+        self._cs_all_text()
+
+    def _cs_fit(self):
+        for i in range(len(self.CS_HEADERS)):
+            self.cs_result.resizeColumnToContents(i)
+            if i in (self.CS_STAB, self.CS_TTAB) and self.cs_result.columnWidth(i) > 420:
+                self.cs_result.setColumnWidth(i, 420)          # long query SQL: full text in the tooltip
+
+    def _cs_show_targets(self, results, final=False):
+        """Target table / filter of each row from a preview or Check; Result: Check's full text."""
+        from . import changesource as CS
+        self.cs_result.blockSignals(True)
+        rows = {it.data(self.CS_LAYER, self._CS_ROLE): it for it in self._cs_items()}
+        for l, src, status, reason in results:
+            it = rows.get(l.id())
+            if it is None:
+                continue
+            v = CS.edit_values(l, src) if src else {"table": "", "sql": "", "filter": "", "query": False}
+            ed = self._cs_edits.get(l.id(), {})
+            table = v["sql"] if v["query"] and v["sql"] else v["table"]
+            self._cs_set(it, self.CS_TTAB, table)
+            self._cs_set(it, self.CS_TFILT, ed["filter"] if ed.get("filter") is not None else v["filter"])
+            if final:
+                text = status + (": " + reason if reason else "") + (" (edited)" if ed else "")
+            elif ed:
+                text = "EDITED - press Check"
+            elif status == CS.FAIL:
+                text = "(before Check) " + reason
+            else:
+                text = ""
+            self._cs_set(it, self.CS_RES, text)
+        self.cs_result.blockSignals(False)
+        self._cs_fit()
+
+    def _cs_preview(self):
+        """Target tables, filters and query SQL as Check will make them - shown at once, nothing run on the
+        target (catalog reads only)."""
+        from . import changesource as CS
+        to, layers = self._cs_conn(self.cs_to), self._cs_layers()
+        if to is None or not layers:
+            return None
+        dom = self._cs_dom_request()
+        try:
+            with _Busy():
+                res = CS.preview(layers, to, self._cs_mapping(), self._cs_conn(self.cs_from), self._cs_edits, dom)
+        except Exception as e:
+            self.status.setText("Preview failed: %s" % str(e).splitlines()[0][:200])
+            return None
+        self._cs_last = {r[0].id(): r[1] for r in res}
+        self._cs_show_targets(res)
+        if dom.get("found"):
+            self._cs_dom_fill(dom.get("found"), dom.get("subtype", ()))
+        return res
+
+    def _cs_item_changed(self, it, col):
+        """A tick, or a target table / filter typed in the table."""
+        if col == self.CS_LAYER:
+            self._cs_invalidate()
+            self._cs_all_text()
+            return
+        if col not in (self.CS_TTAB, self.CS_TFILT):
+            return
+        lid = it.data(self.CS_LAYER, self._CS_ROLE)
+        ed = self._cs_edits.setdefault(lid, {})
+        text = it.text(col).strip()
+        if col == self.CS_TTAB:
+            if text:
+                ed["table"] = text
+            else:
+                ed.pop("table", None)                  # emptied: back to what Check finds
+        else:
+            ed["filter"] = text
+        if not any(v for k, v in ed.items() if k != "filter") and ed.get("filter") is None:
+            self._cs_edits.pop(lid, None)
+        self._cs_invalidate()
+        self._cs_preview()
+
+    def _cs_double_click(self, it, col):
+        """Target table / filter: typed in place (a query layer's SQL in Edit...); Result: its full text."""
+        if col == self.CS_RES and it.text(col):
+            show_text(self, "Result - %s" % it.text(self.CS_LAYER), it.text(col))
+        elif col == self.CS_TFILT or (col == self.CS_TTAB and not it.data(self.CS_LAYER, self._CS_QUERY)):
+            if col == self.CS_TTAB:                    # the whole SQL, not the one-line view
+                self.cs_result.blockSignals(True)
+                it.setText(col, it.toolTip(col))
+                self.cs_result.blockSignals(False)
+            self.cs_result.editItem(it, col)
+        else:
+            self.cs_edit(it)
 
     def cs_edit(self, item=None):
-        """Edit... / double-click: the new table, query SQL and filter of one layer, typed by hand."""
+        """Edit... / double-click: the target table, query SQL and filter of one layer, typed by hand."""
         from . import changesource as CS
         if item is None:
             sel = self.cs_result.selectedItems()
             item = sel[0] if sel else self.cs_result.currentItem()
-        lid = item.data(0, self._CS_ROLE) if item is not None else None
+        lid = item.data(self.CS_LAYER, self._CS_ROLE) if item is not None else None
         layer = next((l for l in self._cs_layers() if l.id() == lid), None)
         if layer is None:
             self.status.setText("Select a layer in the list to edit.")
             return None
         vals = CS.edit_values(layer, self._cs_last.get(lid, ""))
         if lid in self._cs_edits:
-            vals.update({k: v for k, v in self._cs_edits[lid].items() if v})
+            vals.update({k: v for k, v in self._cs_edits[lid].items() if v is not None})
         res = self._cs_edit_dialog(layer.name(), vals)
         if res is None:
             return None
-        self.cs_result.blockSignals(True)
         if res:
             self._cs_edits[lid] = res
-            item.setText(3, "EDITED - press Check")
         else:
             self._cs_edits.pop(lid, None)
-            item.setText(3, "")
-        self.cs_result.blockSignals(False)
         self._cs_invalidate()
+        self._cs_preview()
         return res
 
     def _cs_edit_dialog(self, name, vals):
@@ -686,74 +879,41 @@ class AddLayerDialog(QDialog):
 
     def _cs_all_text(self):
         """The button is on only when there are layers to tick."""
-        items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
-        self.btn_cs_all.setEnabled(bool(items))
+        self.btn_cs_all.setEnabled(bool(self._cs_items()))
 
     def _cs_toggle_all(self):
         on, off = C.qenum(Qt, "CheckState", "Checked"), C.qenum(Qt, "CheckState", "Unchecked")
-        items = [it for it in self._cs_items() if it.data(0, self._CS_ROLE)]
-        state = off if items and all(it.checkState(0) == on for it in items) else on   # all ticked -> clear
+        items = [it for it in self._cs_items() if it.data(self.CS_LAYER, self._CS_ROLE)]
+        state = off if items and all(it.checkState(self.CS_LAYER) == on for it in items) else on   # all ticked -> clear
         self.cs_result.blockSignals(True)
-        for it in self._cs_items():
-            if it.data(0, self._CS_ROLE):
-                it.setCheckState(0, state)
+        for it in items:
+            it.setCheckState(self.CS_LAYER, state)
         self.cs_result.blockSignals(False)
         self._cs_tick_changed()
 
-    _CS_ROLE = Qt.ItemDataRole.UserRole + 11 if hasattr(Qt, "ItemDataRole") else Qt.UserRole + 11
-
-    def _cs_items(self):
-        return [self.cs_result.topLevelItem(i) for i in range(self.cs_result.topLevelItemCount())]
-
     def _cs_ticked(self):
-        """The ticked layers of the From connection."""
+        """The ticked layers of the table."""
         on = C.qenum(Qt, "CheckState", "Checked")
-        ids = {it.data(0, self._CS_ROLE) for it in self._cs_items() if it.checkState(0) == on}
+        ids = {it.data(self.CS_LAYER, self._CS_ROLE) for it in self._cs_items() if it.checkState(self.CS_LAYER) == on}
         return [l for l in self._cs_layers() if l.id() in ids]
 
     def _cs_invalidate(self, *_):
         self._cs_checked = None
         self.btn_cs_apply.setEnabled(False)
 
-    def _cs_mapping(self):
-        m = {}
-        for r in range(self.cs_owners.rowCount()):
-            a, b = self.cs_owners.item(r, 0), self.cs_owners.item(r, 1)
-            if a is not None and b is not None and b.text().strip():
-                m[a.text()] = b.text().strip()
-        return m
-
-    def _cs_show(self, results):
-        """Result of each checked / moved layer on its row (ticks kept; unticked rows cleared)."""
-        self.cs_result.blockSignals(True)
-        rows = {it.data(0, self._CS_ROLE): it for it in self._cs_items()}
-        for it in rows.values():
-            it.setText(3, "")
-        for l, src, status, reason in results:
-            u = QgsDataSourceUri(src)
-            it = rows.get(l.id())
-            if it is None:
-                it = QTreeWidgetItem(self.cs_result, ["", l.name(), "", ""])
-                it.setData(0, self._CS_ROLE, l.id())
-            it.setText(2, self._cs_table(u))
-            it.setText(3, status + (": " + reason if reason else "") + (" (edited)" if l.id() in self._cs_edits else ""))
-        self.cs_result.blockSignals(False)
-        for i in range(4):
-            self.cs_result.resizeColumnToContents(i)
-
+    # ---- Check / Apply / Undo
     def cs_check(self):
         from . import changesource as CS
-        layers, to = self._cs_ticked(), self.cs_to.currentData()
-        to = tuple(to) if to else None
+        layers, to = self._cs_ticked(), self._cs_conn(self.cs_to)
         if to is None or not self._cs_layers():
-            self.status.setText("Choose From and To.")
+            self.status.setText("Choose the source DB and the target DB.")
             return None
         if not layers:
             self.status.setText("Tick at least one layer.")
             return None
-        if (to == tuple(self.cs_from.currentData() or ()) and all(k == v for k, v in self._cs_mapping().items())
-                and not any(CS.needs_fixed(l) for l in layers) and not self.cs_dom.ticked()):
-            self.status.setText("From and To are the same.")
+        if (to == self._cs_conn(self.cs_from) and all(k == v for k, v in self._cs_mapping().items())
+                and not any(CS.needs_fixed(l) for l in layers) and not self.cs_dom.ticked() and not self._cs_edits):
+            self.status.setText("Source and target are the same.")
             return None                                # (same connection: still refreshes the fixed options)
         try:
             with _Busy():
@@ -762,10 +922,11 @@ class AddLayerDialog(QDialog):
         except Exception as e:
             self.status.setText("Check failed: %s" % str(e).splitlines()[0][:200])
             return None
+        CS.clear_cache()                               # the next preview reads the catalog again
         self._cs_domains = dom
         self._cs_dom_fill(dom.get("found"), dom.get("subtype", ()))
-        self._cs_last = {r[0].id(): r[1] for r in res}
-        self._cs_show(res)
+        self._cs_last.update({r[0].id(): r[1] for r in res})
+        self._cs_show_targets(res, final=True)
         self._cs_checked = res
         ok = sum(1 for r in res if r[2] != CS.FAIL)
         self.btn_cs_apply.setEnabled(ok > 0)
@@ -780,7 +941,7 @@ class AddLayerDialog(QDialog):
             undo, res = CS.apply(self._cs_checked, self._cs_domains)
         self._cs_undo = undo
         self._cs_checked = None
-        self._cs_show(res)
+        self._cs_show_targets(res, final=True)
         self.btn_cs_apply.setEnabled(False)
         self.btn_cs_undo.setEnabled(bool(undo))
         self.status.setText("%d of %d layers moved. Save the project to keep it." % (len(undo), len(res)))
@@ -797,16 +958,19 @@ class AddLayerDialog(QDialog):
         self.cs_refresh()
 
     def cs_refresh_keep(self):
-        """After a change: the From list shows the new counts; results stay visible."""
-        rows = [[it.text(c) for c in range(4)] for it in self._cs_items()]
+        """After Apply: the source DB list shows the new counts; the results stay visible."""
+        rows = [([it.text(c) for c in range(len(self.CS_HEADERS))], [it.toolTip(c) for c in range(len(self.CS_HEADERS))])
+                for it in self._cs_items()]
         undo = self._cs_undo
         self.cs_refresh()
         self._cs_undo = undo
         self.btn_cs_undo.setEnabled(bool(undo))
         self.cs_result.blockSignals(True)
         self.cs_result.clear()
-        for r in rows:                                     # what happened, until another From is chosen
-            QTreeWidgetItem(self.cs_result, r)
+        for texts, tips in rows:                       # what happened, until another source is chosen
+            it = QTreeWidgetItem(self.cs_result, texts)
+            for c, t in enumerate(tips):
+                it.setToolTip(c, t)
         self.cs_result.blockSignals(False)
         self._cs_all_text()
 
