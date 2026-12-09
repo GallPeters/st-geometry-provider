@@ -1,0 +1,2440 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ST Geometry Provider for QGIS: what it does and how it works</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --surface-hover: #e2e8f0;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --primary: #0f766e;
+    --primary-hover: #115e59;
+    --primary-soft: #f0fdfa;
+    --primary-border: #99f6e4;
+    --accent: #0284c7;
+    --code-bg: #0f172a;
+    --code-header: #1e293b;
+    --code-text: #f8fafc;
+    --inline-code-bg: #f1f5f9;
+    --inline-code-text: #0f766e;
+    --blockquote-bg: #fffbeb;
+    --blockquote-border: #f59e0b;
+    --blockquote-text: #78350f;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.07);
+    --sidebar-w: 300px;
+    --header-h: 60px;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-subtle: #1e293b;
+    --surface-hover: #334155;
+    --border: #1e293b;
+    --border-strong: #334155;
+    --text: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --primary: #2dd4bf;
+    --primary-hover: #5eead4;
+    --primary-soft: rgba(45, 212, 191, 0.1);
+    --primary-border: rgba(45, 212, 191, 0.3);
+    --accent: #38bdf8;
+    --code-bg: #020617;
+    --code-header: #0f172a;
+    --code-text: #e2e8f0;
+    --inline-code-bg: #1e293b;
+    --inline-code-text: #5eead4;
+    --blockquote-bg: rgba(245, 158, 11, 0.1);
+    --blockquote-border: #f59e0b;
+    --blockquote-text: #fde68a;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: calc(var(--header-h) + 20px);
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.68;
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Navigation Bar */
+  .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--header-h);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    z-index: 100;
+    box-shadow: var(--shadow-sm);
+    gap: 12px;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .menu-toggle {
+    display: none;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--text);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #0f766e, #0284c7);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  .topbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-input {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 12px 6px 32px;
+    font-size: 13.5px;
+    width: 240px;
+    outline: none;
+    transition: border-color 0.15s, width 0.2s, background 0.15s;
+  }
+
+  .search-input:focus {
+    border-color: var(--primary);
+    background: var(--surface);
+    width: 290px;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    color: var(--text-muted);
+    font-size: 13px;
+    pointer-events: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 8px;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    display: none;
+    padding: 2px 4px;
+  }
+
+  .btn-icon {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+  }
+
+  .btn-icon:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+
+  /* Progress bar */
+  .read-progress {
+    position: fixed;
+    top: var(--header-h);
+    left: 0;
+    height: 3px;
+    background: linear-gradient(90deg, var(--primary), var(--accent));
+    width: 0%;
+    z-index: 101;
+    transition: width 0.08s linear;
+  }
+
+  /* Layout */
+  .layout {
+    display: flex;
+    padding-top: var(--header-h);
+    min-height: 100vh;
+  }
+
+  /* Sidebar TOC */
+  .sidebar {
+    position: fixed;
+    top: var(--header-h);
+    left: 0;
+    bottom: 0;
+    width: var(--sidebar-w);
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 18px 14px 40px;
+    z-index: 90;
+    transition: transform 0.25s ease;
+  }
+
+  .sidebar-title {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    padding: 0 10px 8px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .toc > ul > li {
+    margin-bottom: 2px;
+  }
+
+  .toc ul ul {
+    padding-left: 14px;
+    margin-top: 2px;
+    margin-bottom: 4px;
+    border-left: 1px solid var(--border);
+    margin-left: 10px;
+  }
+
+  .toc a {
+    display: block;
+    padding: 5px 10px;
+    font-size: 13px;
+    line-height: 1.38;
+    color: var(--text-secondary);
+    text-decoration: none;
+    border-radius: 6px;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .toc > ul > li > a {
+    font-weight: 500;
+  }
+
+  .toc ul ul a {
+    font-size: 12.2px;
+    color: var(--text-muted);
+    padding: 4px 8px;
+  }
+
+  .toc a:hover {
+    background: var(--surface-subtle);
+    color: var(--text);
+  }
+
+  .toc a.active {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  /* Main Content */
+  .main {
+    margin-left: var(--sidebar-w);
+    flex: 1;
+    min-width: 0;
+    padding: 32px 36px 80px;
+  }
+
+  .container {
+    max-width: 900px;
+    margin: 0 auto;
+  }
+
+  /* Hero Header */
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 32px 36px;
+    margin-bottom: 24px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .hero::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(90deg, #0f766e, #0284c7, #6366f1);
+  }
+
+  .hero h1 {
+    margin: 0 0 14px;
+    font-size: 28px;
+    line-height: 1.25;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--text);
+  }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .meta-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 11px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background: var(--primary-soft);
+    color: var(--primary);
+    border: 1px solid var(--primary-border);
+  }
+
+  /* Quick Nav Card */
+  .quick-nav-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--primary);
+    border-radius: 12px;
+    padding: 16px 20px;
+    margin-bottom: 30px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .quick-nav-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--primary);
+    margin-bottom: 6px;
+  }
+
+  .quick-nav-links {
+    font-size: 14.2px;
+    color: var(--text-secondary);
+    line-height: 1.75;
+  }
+
+  .quick-nav-links a {
+    color: var(--primary);
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 1px dashed var(--primary-border);
+  }
+
+  .quick-nav-links a:hover {
+    border-bottom-style: solid;
+  }
+
+  /* Document Body Typography */
+  .doc-body {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 36px 42px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .doc-body h2 {
+    font-size: 22px;
+    font-weight: 750;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    margin: 44px 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .doc-body h2:first-child {
+    margin-top: 0;
+  }
+
+  .doc-body h3 {
+    font-size: 17.5px;
+    font-weight: 700;
+    color: var(--text);
+    margin: 28px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .anchor-link {
+    opacity: 0;
+    color: var(--text-muted);
+    text-decoration: none;
+    font-weight: 400;
+    font-size: 0.85em;
+    transition: opacity 0.15s, color 0.15s;
+  }
+
+  h2:hover .anchor-link,
+  h3:hover .anchor-link {
+    opacity: 1;
+  }
+
+  .anchor-link:hover {
+    color: var(--primary);
+  }
+
+  .doc-body p {
+    margin: 0 0 15px;
+    color: var(--text-secondary);
+  }
+
+  .doc-body strong {
+    color: var(--text);
+    font-weight: 650;
+  }
+
+  .doc-body a {
+    color: var(--primary);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  .doc-body a:hover {
+    text-decoration: underline;
+  }
+
+  .doc-body hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 36px 0;
+  }
+
+  /* Lists */
+  .doc-body ul,
+  .doc-body ol {
+    margin: 0 0 18px;
+    padding-left: 24px;
+    color: var(--text-secondary);
+  }
+
+  .doc-body li {
+    margin-bottom: 8px;
+  }
+
+  .doc-body li > ul,
+  .doc-body li > ol {
+    margin-top: 6px;
+    margin-bottom: 6px;
+  }
+
+  /* Interactive Checklists */
+  .task-item {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 9px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .task-cb {
+    margin-top: 4px;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .task-cb:checked + span {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  /* Inline Code */
+  .doc-body :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    background: var(--inline-code-bg);
+    color: var(--inline-code-text);
+    padding: 2px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    word-break: break-word;
+  }
+
+  /* Code Blocks & Diagrams */
+  .code-block {
+    margin: 18px 0 22px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: var(--code-bg);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .code-header {
+    background: var(--code-header);
+    padding: 7px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .code-lang {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #94a3b8;
+  }
+
+  .copy-btn {
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 3px 9px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .copy-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .copy-btn.copied {
+    background: #0f766e;
+    border-color: #14b8a6;
+    color: #ffffff;
+  }
+
+  .code-block pre {
+    margin: 0;
+    padding: 15px 18px;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 13.2px;
+    line-height: 1.55;
+    color: var(--code-text);
+  }
+
+  .code-block code {
+    font-family: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+  }
+
+  /* Tables */
+  .table-wrap {
+    margin: 18px 0 24px;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .doc-body table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14.2px;
+    text-align: left;
+  }
+
+  .doc-body thead {
+    background: var(--surface-subtle);
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .doc-body th {
+    padding: 11px 14px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .doc-body td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-secondary);
+    vertical-align: top;
+  }
+
+  .doc-body tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .doc-body tbody tr:nth-child(even) {
+    background: rgba(148, 163, 184, 0.04);
+  }
+
+  .doc-body tbody tr:hover {
+    background: var(--primary-soft);
+  }
+
+  /* Blockquotes / Notes */
+  .doc-body blockquote {
+    margin: 20px 0;
+    padding: 14px 18px;
+    background: var(--blockquote-bg);
+    border-left: 4px solid var(--blockquote-border);
+    border-radius: 0 10px 10px 0;
+    color: var(--blockquote-text);
+  }
+
+  .doc-body blockquote p {
+    margin: 0;
+    color: inherit;
+  }
+
+  .doc-body blockquote strong {
+    color: inherit;
+  }
+
+  /* Search Match Highlight */
+  mark.search-hl {
+    background: #fde047;
+    color: #0f172a;
+    padding: 0 2px;
+    border-radius: 3px;
+  }
+
+  .search-status {
+    display: none;
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    color: var(--primary);
+    padding: 10px 16px;
+    border-radius: 10px;
+    margin-bottom: 18px;
+    font-size: 14px;
+    font-weight: 500;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Back to top button */
+  .back-to-top {
+    position: fixed;
+    bottom: 24px;
+    right: 24px;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: #fff;
+    border: none;
+    box-shadow: var(--shadow-md);
+    cursor: pointer;
+    font-size: 18px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 95;
+    transition: transform 0.15s, background 0.15s;
+  }
+
+  .back-to-top:hover {
+    background: var(--primary-hover);
+    transform: translateY(-2px);
+  }
+
+  /* Footer */
+  .doc-footer {
+    margin-top: 28px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  /* Mobile Backdrop */
+  .backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    z-index: 85;
+  }
+
+  /* Responsive */
+  @media (max-width: 960px) {
+    .menu-toggle {
+      display: inline-flex;
+    }
+    .sidebar {
+      transform: translateX(-100%);
+    }
+    .sidebar.open {
+      transform: translateX(0);
+    }
+    .backdrop.open {
+      display: block;
+    }
+    .main {
+      margin-left: 0;
+      padding: 20px 16px 60px;
+    }
+    .doc-body {
+      padding: 24px 20px;
+    }
+    .hero {
+      padding: 24px 20px;
+    }
+    .hero h1 {
+      font-size: 22px;
+    }
+    .search-input {
+      width: 150px;
+    }
+    .search-input:focus {
+      width: 190px;
+    }
+  }
+
+  /* Print Styles */
+  @media print {
+    .topbar, .sidebar, .back-to-top, .copy-btn, .read-progress {
+      display: none !important;
+    }
+    .main {
+      margin-left: 0 !important;
+      padding: 0 !important;
+    }
+    .doc-body, .hero {
+      box-shadow: none !important;
+      border: none !important;
+      padding: 0 !important;
+    }
+    body {
+      background: #fff !important;
+      color: #000 !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="read-progress" id="readProgress"></div>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <button type="button" class="menu-toggle" id="menuToggle" aria-label="Toggle table of contents">☰</button>
+    <a href="#" class="brand">
+      <span class="brand-icon">ST</span>
+      <span>ST Geometry Provider for QGIS</span>
+    </a>
+  </div>
+  <div class="topbar-controls">
+    <div class="search-box">
+      <span class="search-icon">🔍</span>
+      <input type="text" class="search-input" id="searchInput" placeholder="Filter or highlight text..." aria-label="Search documentation">
+      <button type="button" class="search-clear" id="searchClear" aria-label="Clear search">✕</button>
+    </div>
+    <button type="button" class="btn-icon" id="themeToggle" title="Toggle dark/light mode">
+      <span id="themeIcon">🌙</span>
+      <span id="themeLabel">Dark</span>
+    </button>
+    <button type="button" class="btn-icon" onclick="window.print()" title="Print or save as PDF">
+      <span>🖨️</span>
+      <span>Print</span>
+    </button>
+  </div>
+</header>
+
+<div class="backdrop" id="backdrop"></div>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar" aria-label="Table of Contents">
+    <div class="sidebar-title">
+      <span>Contents</span>
+      <span>v2.1</span>
+    </div>
+    <nav class="toc" id="tocNav">
+      <div class="toc">
+<ul>
+<li><a href="#quick-start-from-opening-qgis-to-a-working-project">Quick start: from opening QGIS to a working project</a></li>
+<li><a href="#1-in-one-paragraph">1. In one paragraph</a></li>
+<li><a href="#2-does-it-convert-st_geometry-to-sdo_geometry">2. Does it convert ST_GEOMETRY to SDO_GEOMETRY?</a></li>
+<li><a href="#3-how-st_geometry-is-stored-background">3. How ST_GEOMETRY is stored (background)</a></li>
+<li><a href="#4-what-happens-step-by-step">4. What happens step by step</a><ul>
+<li><a href="#41-adding-a-layer-done-once-per-layer">4.1 Adding a layer (done once per layer)</a></li>
+<li><a href="#42-drawing-the-map">4.2 Drawing the map</a></li>
+<li><a href="#43-attribute-table-identify-selection">4.3 Attribute table, Identify, selection</a></li>
+</ul>
+</li>
+<li><a href="#5-polygons-rings-holes-multipart">5. Polygons: rings, holes, multipart</a><ul>
+<li><a href="#51-what-esri-stores">5.1 What Esri stores</a></li>
+<li><a href="#52-what-sdest_asbinary-returns-ogc-model">5.2 What sde.st_asbinary returns (OGC model)</a></li>
+<li><a href="#53-what-the-plugin-does-with-them">5.3 What the plugin does with them</a></li>
+<li><a href="#54-lines-and-points">5.4 Lines and points</a></li>
+</ul>
+</li>
+<li><a href="#6-other-geometry-details">6. Other geometry details</a></li>
+<li><a href="#7-filters-and-expressions">7. Filters and expressions</a><ul>
+<li><a href="#expression-variables-and-geometry-functions">Expression variables and geometry functions</a></li>
+</ul>
+</li>
+<li><a href="#8-performance-design-everything-that-makes-it-fast">8. Performance design (everything that makes it fast)</a></li>
+<li><a href="#9-drivers-and-connections">9. Drivers and connections</a></li>
+<li><a href="#10-versioned-data">10. Versioned data</a><ul>
+<li><a href="#fast-and-exact-the-hybrid-read">Fast and exact: the hybrid read</a></li>
+</ul>
+</li>
+<li><a href="#11-limitations-and-considerations">11. Limitations and considerations</a><ul>
+<li><a href="#what-it-does-not-do">What it does not do</a></li>
+<li><a href="#data-and-keys">Data and keys</a></li>
+<li><a href="#query-layers">Query layers</a></li>
+<li><a href="#change-source">Change source</a></li>
+<li><a href="#performance-and-the-database">Performance and the database</a></li>
+</ul>
+</li>
+<li><a href="#12-troubleshooting">12. Troubleshooting</a><ul>
+<li><a href="#layer-source-format-advanced">Layer source format (advanced)</a></li>
+</ul>
+</li>
+<li><a href="#13-spatial-plan-per-view-and-standalone-connections">13. Spatial plan per view and standalone connections</a><ul>
+<li><a href="#index-or-plain-scan-chosen-for-every-map-read">Index or plain scan, chosen for every map read</a></li>
+<li><a href="#standalone-connections-connectionsjson">Standalone connections: connections.json</a></li>
+<li><a href="#timing-log">Timing log</a></li>
+</ul>
+</li>
+<li><a href="#14-local-decoder-for-the-esri-points-blob">14. Local decoder for the Esri POINTS blob</a><ul>
+<li><a href="#the-format-reverse-engineered-from-synthetic-samples-no-real-data">The format (reverse engineered from synthetic samples, no real data)</a></li>
+<li><a href="#safety-it-never-guesses-silently">Safety: it never guesses silently</a></li>
+<li><a href="#settings">Settings</a></li>
+<li><a href="#refinements">Refinements</a></li>
+</ul>
+</li>
+<li><a href="#15-provider-side-simplification-fast-overview-inside-the-single-live-layer">15. Provider-side simplification (fast overview) inside the single live layer</a></li>
+<li><a href="#16-shapes-supported-tested-in-qgis-423">16. Shapes supported (tested in QGIS 4.2.3)</a></li>
+<li><a href="#17-arcs">17. Arcs</a></li>
+<li><a href="#18-profiled-optimisation-qgis-423">18. Profiled optimisation (QGIS 4.2.3)</a></li>
+<li><a href="#19-loading-polygons-as-lines-or-points">19. Loading polygons as lines or points</a></li>
+<li><a href="#20-the-dialog-17-and-the-defaults">20. The dialog (1.7) and the defaults</a></li>
+<li><a href="#21-tuning-on-your-own-database">21. Tuning on your own database</a></li>
+<li><a href="#22-domain-and-subtype-descriptions">22. Domain and subtype descriptions</a><ul>
+<li><a href="#a-description-fields-raw-values-kept">A: description fields (raw values kept)</a></li>
+<li><a href="#b-value-map-widgets-descriptions-instead-of-codes">B: Value Map widgets (descriptions instead of codes)</a></li>
+</ul>
+</li>
+<li><a href="#23-run-tests-self-check-on-your-database">23. Run tests (self-check on your database)</a></li>
+<li><a href="#24-edge-cases">24. Edge cases</a></li>
+<li><a href="#25-things-to-check-in-your-project">25. Things to check in your project</a></li>
+<li><a href="#26-domain-values-codes--descriptions-between-databases">26. Domain values: codes ↔ descriptions between databases</a><ul>
+<li><a href="#when-you-need-it">When you need it</a></li>
+<li><a href="#step-by-step">Step by step</a></li>
+<li><a href="#what-is-rewritten">What is rewritten</a></li>
+<li><a href="#examples">Examples</a></li>
+<li><a href="#how-the-subtype-case-is-made-exact">How the subtype case is made exact</a></li>
+<li><a href="#not-changed---reported-by-check-fix-by-hand-after-change">Not changed - reported by Check, fix by hand after Change</a></li>
+<li><a href="#good-to-know">Good to know</a></li>
+</ul>
+</li>
+</ul>
+</div>
+
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="container">
+      <section class="hero">
+        <h1>ST Geometry Provider for QGIS: what it does and how it works</h1>
+        <div class="meta-row"><span class="meta-badge">Version 2.1</span><span class="meta-badge">read-only</span><span class="meta-badge">QGIS 3.34 to 4.x</span><span class="meta-badge">Oracle with Esri SDE.ST_GEOMETRY</span></div>
+      </section>
+
+      <div class="quick-nav-card"><div class="quick-nav-label">Where to look</div><div class="quick-nav-links">first use → <a href="#quick-start-from-opening-qgis-to-a-working-project">Quick start</a> · what it can't do → <a href="#11-limitations-and-considerations">§11 Limitations and considerations</a> · unusual situations → <a href="#24-edge-cases">§24 Edge cases</a> · before you rely on a project → <a href="#25-things-to-check-in-your-project">§25 Things to check in your project</a> · something wrong → <a href="#12-troubleshooting">§12 Troubleshooting</a> · domain codes ↔ descriptions between databases → <a href="#26-domain-values-codes--descriptions-between-databases">§26 Domain values</a>.</div></div>
+
+      <div class="search-status" id="searchStatus">
+        <span id="searchCount">0 matches found</span>
+        <button type="button" class="btn-icon" onclick="clearSearch()">Clear highlight</button>
+      </div>
+
+      <article class="doc-body" id="docBody">
+        <h2 id="quick-start-from-opening-qgis-to-a-working-project">Quick start: from opening QGIS to a working project<a class="anchor-link" href="#quick-start-from-opening-qgis-to-a-working-project" aria-label="Link to this section">#</a></h2>
+<p><strong>Install (once).</strong> <em>Plugins → Manage and Install Plugins → Install from ZIP</em> → <code>st_geometry_provider-2.0.zip</code>. Restart QGIS after an update; if an older copy is still active, QGIS shows a message saying so.</p>
+<p><strong>Connection (once).</strong> Either:
+- a QGIS Oracle connection (<em>Browser → Oracle → New Connection</em>), or
+- <code>st_geometry_connections.json</code> in your QGIS profile folder (§13). It survives plugin re-installs, and its <code>schemas</code> list keeps the table list short.</p>
+<p>Leave the password empty if you want to be asked once per QGIS session.</p>
+<p><strong>Open the dialog.</strong> Use <em>Database → ST Geometry Provider → Add ST_Geometry Layer(s)...</em>. The same item is also in the <em>Layer</em> menu and on the toolbar. The window opens on the connection you used last time.</p>
+<p><strong>Add tables (Layers tab).</strong>
+1. Press <em>List tables</em> and search by name.
+2. Tick or select tables, set <em>Force 2D</em> and <em>Polygons as</em> if needed, then press <em>Add selected</em>.
+3. A table that has a versioned view is read as the DEFAULT version, and its layer name ends with <strong>EVW</strong> (§10). Domain and subtype descriptions are shown automatically (§22).</p>
+<p><strong>Add a query layer (Layers tab → Query layer).</strong> Write Oracle SQL. The table's key (OBJECTID) or the columns to join on give the fast mode; a computed shape gives the in-memory mode (§20). Ctrl+Space suggests tables, columns, <code>sde.</code> functions and <code>SHAPE.</code> parts. To change the SQL later, right-click the layer and choose <em>Edit query...</em>.</p>
+<p><strong>Work with the layers as usual.</strong>
+- Style, label, Identify, select, attribute table, filter.
+- <em>Layer filter</em> is Oracle SQL. On a query layer, the SQL's own columns can be used there too (§20).
+- Rule-based and data-defined styles use QGIS expressions, including <code>@map_scale</code>, <code>$area</code> and <code>$length</code> (§7).</p>
+<p><strong>Move a project to another database (Change source tab).</strong>
+1. Pick the <em>Source DB</em> and <em>Source scheme</em> (the layers listed) and the <em>Target DB</em> and <em>Target scheme</em> (read from the target DB).
+2. Fix target tables with a prefix / suffix in the <em>Target table</em> column (double-click), a query layer's SQL in <strong>Edit...</strong>. If the new database keeps domain descriptions instead of codes (or the reverse), choose the direction in <em>Domain values</em> and tick those fields (§26).
+3. Press <strong>Check</strong>: the <em>Result</em> column shows each layer's full result (double-click it for a window). Fix a row and press <strong>Check</strong> again.
+4. Press <strong>Apply</strong>, then <strong>save the project</strong>. <strong>Undo</strong> puts the layers back.</p>
+<p>See §20 for details.</p>
+<p><strong>Check a table on your database (General settings tab).</strong> Select a table in the Layers tab and press <em>Run tests</em> (§23). Each result line is short and contains no names, so you can type it out of a closed network.</p>
+<p><strong>Save the project.</strong> Each layer stores its connection name, never a password. The key, type, CRS, extent and decoder settings are stored too, so reopening runs no detection.</p>
+<hr />
+<h2 id="1-in-one-paragraph">1. In one paragraph<a class="anchor-link" href="#1-in-one-paragraph" aria-label="Link to this section">#</a></h2>
+<p>The plugin adds a new QGIS <strong>data provider</strong> called <code>stgeometry</code>. It reads Oracle tables whose shape column has the Esri type <code>SDE.ST_GEOMETRY</code> and shows them as normal QGIS vector layers. You can draw them, open the attribute table, use Identify, select, filter, label and style them.</p>
+<p>It does <strong>not</strong> convert anything to Oracle <code>SDO_GEOMETRY</code>, and it never writes to the database. For each feature it asks Oracle for the geometry in the standard OGC <strong>Well-Known Binary (WKB)</strong> format, by calling Esri's own function <code>sde.st_asbinary</code>. QGIS reads WKB natively.</p>
+<hr />
+<h2 id="2-does-it-convert-st_geometry-to-sdo_geometry">2. Does it convert ST_GEOMETRY to SDO_GEOMETRY?<a class="anchor-link" href="#2-does-it-convert-st_geometry-to-sdo_geometry" aria-label="Link to this section">#</a></h2>
+<p><strong>No.</strong> Only two formats are involved: the stored Esri format and WKB.</p>
+<div class="code-block" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-text"> Oracle                                                     QGIS (your PC)
+ ──────────────────────────────────────────────────────     ───────────────────────────────
+ table row
+   SHAPE  (SDE.ST_GEOMETRY object)
+     │
+     │  sde.st_asbinary(SHAPE)   ← Esri's own C library (st_shapelib),
+     │                             called by Oracle through &quot;extproc&quot;
+     ▼
+   OGC WKB bytes  ──── network, 1000 rows per round trip ──►  QgsGeometry.fromWkb()
+                                                              │
+                                                              ▼
+                                                   QGIS geometry (GEOS compatible)
+                                                   drawn / identified / selected
+</code></pre></div>
+<p>Here is how this differs from the query layer you used before:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Old query layer</th>
+<th>This plugin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Server-side conversion</td>
+<td><code>sde.st_astext</code> makes WKT text, then <code>SDO_UTIL.FROM_WKTGEOMETRY</code> (Java inside Oracle) makes SDO_GEOMETRY</td>
+<td><code>sde.st_asbinary</code> makes WKB (binary, no text, no Java, no SDO)</td>
+</tr>
+<tr>
+<td>Transfer</td>
+<td>SDO object, one LOB fetched per row</td>
+<td>WKB bytes fetched inline, 1000 rows per round trip</td>
+</tr>
+<tr>
+<td>Client</td>
+<td>QGIS Oracle provider decodes SDO</td>
+<td>QGIS decodes WKB directly</td>
+</tr>
+<tr>
+<td>Z</td>
+<td>Forced to 2D</td>
+<td>Dropped by default ("Force 2D"); can be kept</td>
+</tr>
+<tr>
+<td>Map extent filter</td>
+<td>Envelope of the converted SDO</td>
+<td>ST spatial index (<code>sde.st_envintersects</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="3-how-st_geometry-is-stored-background">3. How ST_GEOMETRY is stored (background)<a class="anchor-link" href="#3-how-st_geometry-is-stored-background" aria-label="Link to this section">#</a></h2>
+<p><code>SDE.ST_GEOMETRY</code> is an Oracle object type with these main attributes:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Attribute</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ENTITY</code></td>
+<td>Shape type (point, line, polygon, multipart, has Z / M, …)</td>
+</tr>
+<tr>
+<td><code>NUMPTS</code></td>
+<td>Number of vertices</td>
+</tr>
+<tr>
+<td><code>MINX, MINY, MAXX, MAXY</code> (+ <code>MINZ/MAXZ</code>, <code>MINM/MAXM</code>)</td>
+<td>Envelope (bounding box)</td>
+</tr>
+<tr>
+<td><code>AREA</code>, <code>LEN</code></td>
+<td>Pre-computed area and length</td>
+</tr>
+<tr>
+<td><code>SRID</code></td>
+<td>Id of the Esri spatial reference (<code>SDE.ST_SPATIAL_REFERENCES</code>)</td>
+</tr>
+<tr>
+<td><code>POINTS</code></td>
+<td>BLOB holding the vertices in Esri's compressed binary format: integer coordinates on the spatial reference's grid (false origin + XY units), delta-encoded</td>
+</tr>
+</tbody>
+</table></div>
+<p>The <code>POINTS</code> format is internal to Esri and not officially documented. That's why the plugin lets Esri's own <code>sde.st_asbinary</code> decode it, which guarantees exactly the same geometry ArcGIS sees.</p>
+<p>A spatial index on an ST_GEOMETRY column is a <strong>grid index</strong>: a side table <code>S&lt;layer_id&gt;_IDX$</code> that maps grid cells to rows. <code>sde.st_envintersects</code> uses it.</p>
+<hr />
+<h2 id="4-what-happens-step-by-step">4. What happens step by step<a class="anchor-link" href="#4-what-happens-step-by-step" aria-label="Link to this section">#</a></h2>
+<h3 id="41-adding-a-layer-done-once-per-layer">4.1 Adding a layer (done once per layer)<a class="anchor-link" href="#41-adding-a-layer-done-once-per-layer" aria-label="Link to this section">#</a></h3>
+<ol>
+<li><strong>Connection.</strong> The plugin reuses a saved QGIS Oracle connection (Browser → Oracle), including its user and password or authentication config.</li>
+<li><strong>Columns.</strong> It reads <code>ALL_TAB_COLUMNS</code>. The ST_GEOMETRY column becomes the geometry, and the other columns become fields:</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Oracle type</th>
+<th>QGIS field</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NUMBER(p≤9, 0)</td>
+<td>Integer</td>
+</tr>
+<tr>
+<td>NUMBER(p&gt;9, 0) / NUMBER(*,0)</td>
+<td>Integer64</td>
+</tr>
+<tr>
+<td>NUMBER(p,s&gt;0), NUMBER, FLOAT, BINARY_*</td>
+<td>Double</td>
+</tr>
+<tr>
+<td>VARCHAR2, NVARCHAR2, CHAR, NCHAR, CLOB, NCLOB</td>
+<td>String</td>
+</tr>
+<tr>
+<td>DATE, TIMESTAMP*</td>
+<td>DateTime</td>
+</tr>
+<tr>
+<td>BLOB, RAW, LONG, other object types (e.g. <code>GDB_GEOMATTR_DATA</code>)</td>
+<td>skipped (logged)</td>
+</tr>
+</tbody>
+</table></div>
+<ol start="3">
+<li><strong>Feature id (key).</strong> In order of preference:
+   - the SDE registration row id column from <code>SDE.TABLE_REGISTRY</code> (normally <code>OBJECTID</code>)
+   - otherwise a column named <code>OBJECTID</code>
+   - otherwise a single-column unique integer index</li>
+<li><strong>CRS.</strong> It reads the SRID from <code>SDE.ST_GEOMETRY_COLUMNS</code>, then the matching row of <code>SDE.ST_SPATIAL_REFERENCES</code>, and tries these in order:
+   - the EPSG code
+   - the WKT definition (Esri <code>GCS_WGS_1984</code> maps to EPSG:4326)
+   - fallback EPSG:4326</li>
+<li><strong>Geometry type.</strong> It converts the first 50 non-null shapes and decides Point, Line or Polygon. If any of those shapes has Z or M, the layer gets Z or M too. The layer type is always the <strong>Multi</strong> variant (e.g. <code>MultiPolygonZ</code>), so single and multipart shapes can live in one layer.</li>
+<li><strong>Extent.</strong> It's read from <code>SDE.LAYERS</code> (instant). Only if the table isn't registered there does the plugin compute it from the shape envelopes.</li>
+<li><strong>Saved in the layer source.</strong> Key, geometry type and CRS are written into the layer source, so reopening a project skips detection.</li>
+</ol>
+<h3 id="42-drawing-the-map">4.2 Drawing the map<a class="anchor-link" href="#42-drawing-the-map" aria-label="Link to this section">#</a></h3>
+<p>For every redraw (pan or zoom), QGIS asks the provider for the features in the visible extent. The plugin sends one SQL statement, simplified here:</p>
+<div class="code-block" data-lang="sql"><div class="code-header"><span class="code-lang">SQL</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-sql">SELECT t.&quot;OBJECTID&quot;, &lt;only the columns the style/labels need&gt;, sde.st_asbinary(t.&quot;SHAPE&quot;)
+FROM   &quot;OWNER&quot;.&quot;TABLE&quot; t
+WHERE  sde.st_envintersects(t.&quot;SHAPE&quot;, :xmin, :ymin, :xmax, :ymax) = 1   -- ST spatial index
+  AND  (&lt;layer filter, if any&gt;)
+</code></pre></div>
+<ul>
+<li>If the visible extent contains the whole layer, the spatial condition is left out, so a plain scan is used.</li>
+<li>Rows arrive in batches of 1000. Each WKB becomes a <code>QgsGeometry</code>, and the feature goes to the QGIS renderer.</li>
+<li>With <strong>parallel sessions</strong> (default 4; 1–16 in the dialog), a big read is split into N parts that run at the same time on N Oracle sessions (§8).</li>
+</ul>
+<h3 id="43-attribute-table-identify-selection">4.3 Attribute table, Identify, selection<a class="anchor-link" href="#43-attribute-table-identify-selection" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Attribute table.</strong> QGIS asks for features <em>without geometry</em>, so the plugin leaves <code>st_asbinary</code> out of the SQL entirely. That's the cheapest possible query.</li>
+<li><strong>Identify / select by rectangle.</strong> The index finds candidates by envelope. Then the plugin tests the <strong>exact</strong> geometry against the rectangle on the client, so only shapes that really intersect are returned.</li>
+<li><strong>Selection by id</strong> (e.g. "zoom to selected"): <code>WHERE OBJECTID IN (...)</code>, in chunks of 1000.</li>
+</ul>
+<hr />
+<h2 id="5-polygons-rings-holes-multipart">5. Polygons: rings, holes, multipart<a class="anchor-link" href="#5-polygons-rings-holes-multipart" aria-label="Link to this section">#</a></h2>
+<h3 id="51-what-esri-stores">5.1 What Esri stores<a class="anchor-link" href="#51-what-esri-stores" aria-label="Link to this section">#</a></h3>
+<p>An Esri polygon is a list of <strong>rings</strong> (closed paths), not a nested structure. A ring is either:</p>
+<ul>
+<li>an <strong>exterior</strong> ring (the outer boundary; Esri's own convention is clockwise), or</li>
+<li>an <strong>interior</strong> ring, which is a <strong>hole</strong> (counter-clockwise in Esri's convention).</li>
+</ul>
+<h3 id="52-what-sdest_asbinary-returns-ogc-model">5.2 What <code>sde.st_asbinary</code> returns (OGC model)<a class="anchor-link" href="#52-what-sdest_asbinary-returns-ogc-model" aria-label="Link to this section">#</a></h3>
+<p>OGC WKB is nested. Esri's function groups the rings:</p>
+<ul>
+<li>each exterior ring together with the holes inside it becomes one OGC <strong>Polygon</strong> (exterior ring first, then its interior rings);</li>
+<li>if there is more than one exterior ring, the result is a <strong>MultiPolygon</strong>.</li>
+</ul>
+<p>So a "polygon with 2 rings" can be either of two things, and both are handled correctly:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Case</th>
+<th>Rings</th>
+<th>WKB from Oracle</th>
+<th>In QGIS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Polygon with a hole</td>
+<td>1 exterior + 1 interior</td>
+<td><code>Polygon</code> with 2 rings</td>
+<td>Hole is empty (not filled), area excludes the hole</td>
+</tr>
+<tr>
+<td>Two separate parts</td>
+<td>2 exteriors</td>
+<td><code>MultiPolygon</code> with 2 polygons</td>
+<td>One feature, two filled parts</td>
+</tr>
+<tr>
+<td>Island inside a hole</td>
+<td>exterior + hole + exterior inside the hole</td>
+<td><code>MultiPolygon</code>: (exterior + hole), (island)</td>
+<td>Drawn correctly</td>
+</tr>
+<tr>
+<td>Many holes</td>
+<td>1 exterior + N interiors</td>
+<td><code>Polygon</code> with N+1 rings</td>
+<td>All holes empty</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="53-what-the-plugin-does-with-them">5.3 What the plugin does with them<a class="anchor-link" href="#53-what-the-plugin-does-with-them" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Ring structure is passed through untouched.</strong> No re-ordering, re-orienting, merging, dissolving or "fixing".</li>
+<li><strong>Single Polygon to MultiPolygon.</strong> A single polygon is wrapped as a MultiPolygon with one part, so the whole layer has one type. This changes no coordinates, rings or holes.</li>
+<li><strong>Ring orientation doesn't matter in QGIS.</strong> Drawing, area, length, identify and spatial predicates (GEOS) all work whichever way the rings are oriented. The plugin doesn't change orientation.</li>
+<li><strong>Validity is not changed.</strong> Esri's "simple" rules are close to OGC validity but not identical; some ring self-touching cases are treated differently. If you run QGIS geoprocessing that needs strictly valid input, check first with <em>Vector → Geometry Tools → Check Validity</em> and fix with <em>Fix Geometries</em> if needed. Plain display and identify don't need this.</li>
+</ul>
+<h3 id="54-lines-and-points">5.4 Lines and points<a class="anchor-link" href="#54-lines-and-points" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Lines.</strong> A single path becomes <code>LineString</code>, several paths become <code>MultiLineString</code>. The layer is always <code>MultiLineString(Z)</code>.</li>
+<li><strong>Points.</strong> <code>Point</code> or <code>MultiPoint</code>. The layer is always <code>MultiPoint(Z)</code>.</li>
+</ul>
+<hr />
+<h2 id="6-other-geometry-details">6. Other geometry details<a class="anchor-link" href="#6-other-geometry-details" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Topic</th>
+<th>Behaviour</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Z values</strong></td>
+<td>Kept when the data has Z. "Force 2D" drops Z and M on the client.</td>
+</tr>
+<tr>
+<td><strong>M values</strong></td>
+<td>Kept if present, otherwise none.</td>
+</tr>
+<tr>
+<td><strong>Precision</strong></td>
+<td>Coordinates come from Esri's integer grid as doubles. The plugin applies <strong>no rounding</strong>; you get what ArcGIS stores.</td>
+</tr>
+<tr>
+<td><strong>NULL / empty shapes</strong></td>
+<td>Feature appears in the attribute table without geometry; never drawn.</td>
+</tr>
+<tr>
+<td><strong>True curves</strong></td>
+<td>ST_GEOMETRY holds densified vertices. In geodatabases, ArcGIS keeps true-curve parameters separately (the <code>GDB_GEOMATTR_DATA</code> BLOB column), which the plugin skips. You see the densified shape that the ST functions also see. If WKB ever contained curves, they'd be segmentized.</td>
+</tr>
+<tr>
+<td><strong>CRS</strong></td>
+<td>Auto-detected from the SDE spatial reference (fallback EPSG:4326). If the QGIS project CRS differs, QGIS reprojects on the fly.</td>
+</tr>
+<tr>
+<td><strong>Mixed geometry types in one table</strong></td>
+<td>The layer type comes from the first 50 shapes. Shapes of another kind (rare) aren't drawn by the layer's renderer.</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="7-filters-and-expressions">7. Filters and expressions<a class="anchor-link" href="#7-filters-and-expressions" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>Layer filter</strong> (<em>right click → Filter…</em>): plain <strong>Oracle SQL WHERE clause</strong>, e.g. <code>"STATUS" = 'A' AND "AREA_M2" &gt; 1000</code>. It's validated against Oracle first and stored in the layer source (<code>sql=</code>). All queries, counts and unique-value lists respect it.</li>
+<li><strong>QGIS expressions</strong> (select by expression, rule-based styles, attribute table filter). Simple parts are translated to Oracle SQL so filtering happens in the database:</li>
+<li><code>=</code>, <code>&lt;&gt;</code>, <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&gt;=</code></li>
+<li><code>LIKE</code>, <code>ILIKE</code>, <code>NOT LIKE</code></li>
+<li><code>IN</code>, <code>NOT IN</code></li>
+<li><code>IS NULL</code>, <code>IS NOT NULL</code></li>
+<li><code>AND</code>, <code>OR</code>, <code>NOT</code></li>
+<li><code>+</code>, <code>-</code>, <code>*</code>, applied to number and text columns</li>
+</ul>
+<p>Anything else (functions, dates, <code>$area</code>, …) is evaluated by QGIS. QGIS always re-checks the <strong>whole</strong> expression on what comes back, so the translation only affects speed, never results.</p>
+<h3 id="expression-variables-and-geometry-functions">Expression variables and geometry functions<a class="anchor-link" href="#expression-variables-and-geometry-functions" aria-label="Link to this section">#</a></h3>
+<p>ST Geometry layers are ordinary QGIS vector layers, so every expression variable and function works. This covers rule-based and data-defined styles, labels, the field calculator in virtual fields, select by expression, actions and print layouts.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Kind</th>
+<th>Examples</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Map and project</td>
+<td><code>@map_scale</code>, <code>@map_extent</code>, <code>@project_crs</code></td>
+<td>Rules such as <code>CASE WHEN @map_scale &gt; 8000 THEN L &gt; 0.8 ELSE L &gt; 0 END</code> work. On a query layer's SQL columns they are fast (§20).</td>
+</tr>
+<tr>
+<td>Layer and feature</td>
+<td><code>@layer_name</code>, <code>@id</code> / <code>$id</code>, <code>@row_number</code></td>
+<td><code>$id</code> is the layer key (OBJECTID), or the row number of a query layer without a unique key.</td>
+</tr>
+<tr>
+<td>Geometry</td>
+<td><code>$area</code>, <code>$length</code>, <code>$perimeter</code>, <code>$x</code>, <code>$y</code>, <code>area($geometry)</code></td>
+<td>Computed by QGIS from the geometry. <code>$area</code> / <code>$length</code> use the project's ellipsoid and units (<em>Project → Properties → General</em>). <code>area($geometry)</code> uses layer units, which are degrees for EPSG:4326.</td>
+</tr>
+<tr>
+<td>Stored measures</td>
+<td><code>SHAPE.len</code>, <code>SHAPE.area</code></td>
+<td>These are <strong>Oracle</strong>, not QGIS expressions. Use them in a query layer's SQL (no per-row Esri call). In QGIS expressions, use the SQL column they produce.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Two places do not take QGIS variables:</strong>
+- <strong>Layer filter.</strong> It is Oracle SQL, so <code>@map_scale</code> can't be used there. Put scale logic in renderer rules or in scale-dependent visibility instead.
+- <strong>Fast overview.</strong> When zoomed out with <em>Simplify on provider side</em> ticked (§15), a feature smaller than one pixel arrives as a pixel-sized square. Styles that use <code>$area</code>, <code>$length</code> or a geometry generator see that square, not the real shape. Untick the option, or set its <em>maximum scale</em>, if a style depends on exact geometry at small scales.</p>
+<p><code>$area</code> and <code>$length</code> are computed per feature on every redraw. On millions of features, a value precomputed in a query layer (<code>SUM(t.SHAPE.len)</code>) or a stored field is much cheaper.</p>
+<hr />
+<h2 id="8-performance-design-everything-that-makes-it-fast">8. Performance design (everything that makes it fast)<a class="anchor-link" href="#8-performance-design-everything-that-makes-it-fast" aria-label="Link to this section">#</a></h2>
+<p>Early measurements with the Qt OCI driver showed that reading the raw LOB, <code>st_asbinary</code> and <code>st_astext</code> all cost about the same per row. So the time went into <strong>per-row LOB fetching</strong>, not into the conversion itself. For small views, the ST spatial index was an order of magnitude faster than a plain envelope-column filter. The design follows from that:</p>
+<p><strong>Database side</strong></p>
+<ol>
+<li><strong>LOBs fetched inline.</strong> The python-oracledb driver is told to return BLOB/CLOB values as plain bytes/strings inside each batch, instead of LOB handles that each need an extra round trip. This was the main bottleneck.</li>
+<li><strong>Batches of 1000 rows</strong> (array size + prefetch) per network round trip.</li>
+<li><strong>ST spatial index</strong> for the map extent (<code>sde.st_envintersects</code>); skipped when the whole layer is visible.</li>
+<li><strong>Parallel sessions</strong> (default 4). A big map read is split into N parts fetched concurrently, each on its own Oracle session.
+   - With the spatial index, the <strong>view is cut into N strips</strong>. Each session searches the index only inside its strip, and each feature belongs to exactly one strip: the one containing its envelope corner, clipped to the view. The index work is <strong>divided</strong> between the sessions, never repeated.
+   - Without the index (plain scan or whole layer), rows are split by OBJECTID ranges, so each session reads only its own part of the table.
+   - The first and last ranges are open-ended, so rows added later are never missed.</li>
+<li><strong>Pipelining.</strong> Background threads fetch the next batches while QGIS builds features from the current one. A bounded queue keeps memory constant. Cancelling a redraw stops the threads.</li>
+<li><strong>Connection pool</strong> (up to 64 sessions, kept open), so redraws don't reconnect.</li>
+<li><strong>Only the needed columns.</strong> Rendering asks only for the columns the style and labels use, and the attribute table asks for no geometry.</li>
+<li><strong>Bind variables</strong> for the extent and filter values, so Oracle reuses the parsed statement on every pan.</li>
+<li><strong>Row limits pushed to Oracle</strong> (<code>FETCH FIRST n ROWS ONLY</code>), only when that's provably exact.</li>
+<li><strong>Metadata is cheap.</strong> The extent comes from <code>SDE.LAYERS</code>, the OBJECTID range from the unique index, and detected key, type and CRS are saved in the project, so a reopen runs no detection.</li>
+</ol>
+<p><strong>Client side (per feature)</strong></p>
+<ol start="11">
+<li>WKB is handed straight to QGIS's C++ parser (<code>fromWkb</code>); there's no Python-side geometry parsing.</li>
+<li>The geometry is converted to Multi or Z only when its type differs from the layer type.</li>
+<li>Attributes are copied as one list; only DATE/TIMESTAMP columns need conversion.</li>
+<li>Fields are attached without re-initialising, and the coordinate transform is skipped when not needed.</li>
+</ol>
+<p><strong>Settings in the dialog</strong></p>
+<ul>
+<li><strong>Driver:</strong> always Auto (python-oracledb, fallback Qt OCI); not a user choice since 1.7.</li>
+<li><strong>Parallel sessions</strong> (General settings tab): 1 to 16. 1 means a single session and no background threads.</li>
+</ul>
+<p><strong>QGIS settings that also help</strong> (Settings → Options → Rendering):</p>
+<ul>
+<li><strong>Render layers in parallel:</strong> on (default).</li>
+<li><strong>Use render caching where possible:</strong> on (default). Redraws after selection or labelling changes reuse the cache.</li>
+<li><strong>Simplify geometry / threshold:</strong> on (default). It's done on the client and greatly speeds up drawing of detailed polygons when zoomed out.</li>
+<li>Use <strong>scale-dependent visibility</strong> on very large layers, so they aren't drawn at small scales.</li>
+<li>Keep the <strong>project CRS = EPSG:4326</strong> if possible to avoid on-the-fly reprojection.</li>
+</ul>
+<blockquote>
+<p><strong>Note for the DBA:</strong> while a big layer is being drawn, the plugin may use up to <em>N</em> (parallel setting) extra sessions for that layer. Idle sessions stay in a pool, up to 48 per connection, until QGIS closes. Set "Parallel sessions" to 1 to use one session per read.</p>
+</blockquote>
+<hr />
+<h2 id="9-drivers-and-connections">9. Drivers and connections<a class="anchor-link" href="#9-drivers-and-connections" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Driver</th>
+<th>When used</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>python-oracledb thin</strong></td>
+<td>Default</td>
+<td>Pure Python, needs no Oracle client. Fastest path.</td>
+</tr>
+<tr>
+<td><strong>python-oracledb thick</strong></td>
+<td>Automatic if the server refuses thin mode (e.g. some network-encryption setups)</td>
+<td>Uses the Oracle client libraries QGIS ships with (<code>oci.dll</code>)</td>
+</tr>
+<tr>
+<td><strong>Qt OCI (QOCISPATIAL)</strong></td>
+<td>Automatic fallback, or chosen in the dialog</td>
+<td>The driver QGIS uses itself. Slower (LOBs fetched row by row, no parallel).</td>
+</tr>
+</tbody>
+</table></div>
+<p>python-oracledb is taken from QGIS's own Python when it has it; otherwise the copy bundled in the plugin's <code>ext/</code> folder is used (python-oracledb 3.3.0, plus cryptography 45.0.7, cffi 1.17.1 and pycparser 2.22 for thin mode, built for Python 3.12 / Windows 64-bit - see <code>vendor/README.md</code>). With neither, the Qt OCI driver is used.</p>
+<p>Credentials come from the QGIS connection or authentication config. If none are saved, the plugin asks once per QGIS session and keeps them only in memory.</p>
+<hr />
+<h2 id="10-versioned-data">10. Versioned data<a class="anchor-link" href="#10-versioned-data" aria-label="Link to this section">#</a></h2>
+<ul>
+<li>By default the plugin reads the <strong>base table</strong>. With <strong>traditional versioning</strong>, edits that sit in the version delta tables (<code>A&lt;n&gt;</code> / <code>D&lt;n&gt;</code>) and haven't been compressed into the base table are <strong>not visible</strong> there.</li>
+<li>Since 1.7 a table that has a versioned view is <strong>always read through <code>&lt;TABLE&gt;_EVW</code></strong> (the <strong>DEFAULT</strong> version), and the layer name ends with <strong>EVW</strong>. Tables without one are read directly. Other named versions aren't supported.</li>
+</ul>
+<h3 id="fast-and-exact-the-hybrid-read">Fast and exact: the hybrid read<a class="anchor-link" href="#fast-and-exact-the-hybrid-read" aria-label="Link to this section">#</a></h3>
+<p><code>_EVW</code> is a complex view (base table, minus deletes, plus adds, across version states). Oracle can't use the ST spatial index through it efficiently, so querying it directly is slow. The plugin therefore splits each read in two:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Features</th>
+<th>Read from</th>
+<th>Why it's exact</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Never edited</strong> (OBJECTID in neither delta table <code>A&lt;n&gt;</code> nor <code>D&lt;n&gt;</code>)</td>
+<td>the <strong>base table</strong>, with the ST index, parallel strips and the local decoder</td>
+<td>Without any edit, the base row <em>is</em> the DEFAULT row</td>
+</tr>
+<tr>
+<td><strong>Edited</strong> (OBJECTID in <code>A&lt;n&gt;</code> or <code>D&lt;n&gt;</code>)</td>
+<td><strong><code>&lt;TABLE&gt;_EVW</code></strong>, shapes converted by Esri (<code>sde.st_asbinary</code>) in the same query</td>
+<td>Esri's view decides their DEFAULT state (updated, inserted or deleted); edit tables may be written by other clients, so their shapes never go through the local decoder</td>
+</tr>
+</tbody>
+</table></div>
+<p>Edited shapes stored with another SRID than the layer (e.g. written by an SQL/ETL process) are converted with <code>sde.st_transform</code>, or not drawn if that fails; every Esri-converted shape must also match Esri's stored envelope - a building is never drawn in the wrong place.</p>
+<p>The same protection applies on every path (1.7):
+- <strong>Local decoder off</strong> (not verified for the table): Esri converts every shape, and Esri's stored envelope is read with it; a shape that does not match it is not drawn.
+- <strong>Versioned view read directly</strong> (the delta tables are not visible to the user, so no hybrid read): shapes with another SRID than the layer are not drawn (whether <code>sde.st_transform</code> works for them cannot be checked cheaply there).
+<em>Run tests</em> → <strong>EVW code</strong> ends with <code>L=1/0</code> (local decoder on/off).</p>
+<p><strong>Which version:</strong> Esri's <code>&lt;TABLE&gt;_EVW</code> shows the version state set in the Oracle session, and keeps it while the session lives. The plugin reuses sessions (pool), so each time a session is taken it is set to the <strong>current state of DEFAULT</strong> with <code>sde.version_util.set_current_version</code> - the map shows what ArcGIS shows on DEFAULT. Without versions, or without the right to call it, nothing is set (reported as <code>V=0</code> / <code>V=-</code> in the Sea code).</p>
+<p><strong>Features in the wrong place you can see:</strong> select a few on the map (keep them in view) and press <em>Run tests</em> on that table. Each selected feature is drawn again with the map's own view, overview and parallel settings (and once by its id alone) and compared with Esri's envelope in <code>&lt;TABLE&gt;_EVW</code> and in the table, its rows in the A/D delta tables and its SRID. The result is the <strong>Sea code</strong> line: <code>W=H S=&lt;srid&gt; L=1 P=4 n=2 | #1:a1d0v1t1 s11 e1 F=v R=v | ...</code> - <code>F</code>/<code>R</code> say whether the shape read by id / drawn on the map sits on the versioned view's envelope (<code>v</code>), the table's (<code>t</code>), both (<code>b</code>), neither (<code>0</code>), and <code>kK</code> how far away (10^K map units).</p>
+<p><code>&lt;n&gt;</code> is the feature class's registration id in <code>SDE.TABLE_REGISTRY</code>; the match is always on its registered row id column (the one <code>D&lt;n&gt;.SDE_DELETES_ROW_ID</code> refers to), even when the layer uses another key. The unedited part uses two separate <code>NOT IN</code> subqueries (one per delta table), which Oracle runs as hash anti-joins on every version. The edited set is re-read on every map read, so edits show up as soon as they're saved. Unless edits are never compressed, the edited share is small, and the read costs about the same as a plain table read.</p>
+<p>The log shows <code>versioned view read as hybrid …</code> when the layer loads, and the timing log shows <code>evw=hybrid</code>. If the delta tables aren't visible to your user, the plugin reads <code>_EVW</code> directly (slower, same result).</p>
+<hr />
+<h2 id="11-limitations-and-considerations">11. Limitations and considerations<a class="anchor-link" href="#11-limitations-and-considerations" aria-label="Link to this section">#</a></h2>
+<h3 id="what-it-does-not-do">What it does not do<a class="anchor-link" href="#what-it-does-not-do" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Read-only:</strong> no editing, no inserts, no deletes. Use ArcGIS, or move the layer to PostgreSQL with <em>Change source</em>, if you need to edit.</li>
+<li><strong>QGIS Server:</strong> not supported yet. The provider is designed so it can be loaded there later, but that isn't packaged yet.</li>
+<li><strong>Versions:</strong> it reads the base table, or the <strong>DEFAULT</strong> version through <code>&lt;TABLE&gt;_EVW</code>. Other named versions and historical moments are not supported (§10).</li>
+<li><strong>True curves:</strong> shapes are drawn densified, as Esri stores them (§17).</li>
+<li><strong>Raster, annotation, dimension, topology and network</strong> datasets are not read. Only feature classes and tables with an ST_GEOMETRY column are read.</li>
+<li><strong>SDO_GEOMETRY tables</strong> are not handled by this plugin. Use QGIS's own Oracle provider for them.</li>
+</ul>
+<h3 id="data-and-keys">Data and keys<a class="anchor-link" href="#data-and-keys" aria-label="Link to this section">#</a></h3>
+<ul>
+<li>Tables with <strong>no integer unique key</strong> need <code>key='COLUMN'</code> in the layer source.</li>
+<li><strong>Layer extent:</strong> the exact extent is computed when the layer is added and refreshed in the background on every project open. Until then, <em>Zoom to layer</em> uses the stored extent.</li>
+<li><strong>Mixed geometry types</strong> in one table: the layer type comes from the first 50 shapes. Shapes of another kind are not drawn (§6).</li>
+<li><strong>CRS:</strong> detected from the SDE spatial reference, with EPSG:4326 as the fallback. If a layer appears in the wrong place, set its CRS by hand (<em>Layer Properties → Source</em>) and look at the ST_Geometry log.</li>
+<li><strong>Domains:</strong> descriptions are read when the project opens. Domains changed in ArcGIS later appear after a reopen or <em>Refresh</em>. If a field's domain differs between subtypes, it gets no Value Map (§22B).</li>
+</ul>
+<h3 id="query-layers">Query layers<a class="anchor-link" href="#query-layers" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>SQL columns are a snapshot.</strong> The SQL runs when the layer loads, on <em>Reload</em> and on <em>Edit query</em>. Shapes and table columns are always live, but values computed by the SQL (e.g. <code>TOTAL_LEN</code>) and the list of kept keys change only when the SQL runs again. To refresh, press <em>Update</em> in <em>Edit query...</em> (same SQL), reopen the project, or run <code>iface.activeLayer().reload()</code> in the Python console.</li>
+<li><strong>Computed-shape mode keeps every row in memory.</strong> That's fine for thousands of rows but not for millions. For big tables, prefer the fast mode: return the key or join columns, not a computed shape.</li>
+<li><strong>The 5,000 limit.</strong> Up to 5,000 keys or names are sent to Oracle as an IN list, so only those rows are read. Above that, the rows are read and dropped on your PC before decoding. That is still correct but slower. Narrow the SQL's WHERE if you can.</li>
+<li><strong>Mixed filter parts</strong> (a table column and an SQL column in one OR) are tested on each feature. That is slower, and it turns off the pixel merging of the fast overview. Prefer top-level ANDs.</li>
+<li><strong>Feature count</strong> with a filter on SQL columns is one Oracle COUNT when ≤ 5,000 values pass. Above that, the plugin counts by reading the rows, which is slow on millions.</li>
+<li><strong>Oracle SQL only:</strong> the layer filter and query SQL are Oracle syntax. QGIS expression syntax is used only for the filter parts on the SQL's own columns.</li>
+</ul>
+<h3 id="change-source">Change source<a class="anchor-link" href="#change-source" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Which layers move:</strong> only ST Geometry and PostgreSQL layers. Other layers (files, QGIS Oracle, WMS) stay as they are.</li>
+<li><strong>Feature ids differ</strong> between databases. Anything saved by feature id (e.g. a stored selection) won't match. Relations and joins by field values are kept.</li>
+<li><strong>Geometry and key come from the target.</strong> Esri's ST_GEOMETRY column and registered row id in Oracle; <code>geometry_columns</code> and the primary key in PostgreSQL. A PostgreSQL table without a primary key needs one (or a unique integer column) to load well.</li>
+<li><strong>SQL translation is common syntax only.</strong> Oracle-only or PostgreSQL-only constructs fail Check with the reason, and you fix them with <em>Edit...</em> (§20, §24).</li>
+<li><strong>Moving a query layer to PostgreSQL</strong> needs the layer to have been loaded once in this session, so its SQL is analysed. Otherwise Check says <em>open it once first</em>.</li>
+<li><strong>Value maps moved to PostgreSQL</strong> stay as copies of the descriptions. They aren't refreshed from the geodatabase there.</li>
+<li><strong>Domain values</strong> (codes &lt;-&gt; descriptions): only plain comparisons (<code>=</code>, <code>&lt;&gt;</code>, <code>IN</code>, <code>NOT IN</code> with values) are changed; ordered comparisons, <code>LIKE</code> and the short <code>CASE "F" WHEN</code> are reported and stay as they are; calculations, map tips, actions and layouts stay as they are without a report (§26). The descriptions must be stored exactly as in the geodatabase XML (spaces, case).</li>
+<li><strong>Nothing is saved</strong> until you save the project. <em>Undo</em> works until QGIS closes.</li>
+</ul>
+<h3 id="performance-and-the-database">Performance and the database<a class="anchor-link" href="#performance-and-the-database" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Sessions:</strong> a large layer uses up to <em>Parallel sessions</em> (default 4) Oracle sessions while drawing. Idle sessions stay pooled until QGIS closes (§8). Lower it on a shared database.</li>
+<li><strong>Very large layers:</strong> use scale-dependent visibility or provider-side simplification (§15). Drawing millions of features at full detail will always cost time on the network.</li>
+<li><strong>Spatial filtering</strong> uses the envelope index. Exact geometry tests are done in QGIS only where QGIS asks for them (identify, selection).</li>
+<li><strong>Credentials:</strong> a password in <code>connections.json</code> is plain text (§13). Project files hold only the connection name.</li>
+</ul>
+<hr />
+<h2 id="12-troubleshooting">12. Troubleshooting<a class="anchor-link" href="#12-troubleshooting" aria-label="Link to this section">#</a></h2>
+<ul>
+<li><strong>View → Panels → Log Messages → "ST_Geometry"</strong>: connection and driver used, detection results, skipped columns, and the full SQL of any failed query.</li>
+<li><strong>Run tests</strong> (General settings tab) gives short code lines without coordinates or names, safe to share.</li>
+<li>If anything misbehaves after an update, set <strong>Parallel sessions = 1</strong> (General settings tab). This switches to the simplest single-session code path. The driver is not a choice since 1.7: Qt OCI is used automatically when python-oracledb can't connect.</li>
+<li><strong>A layer is empty or slow after reopening a project:</strong> look in <em>Log Messages → ST_Geometry</em>. A filter that no longer fits the table (e.g. a renamed column) shows as <code>invalid filter '…'</code>, or as an Oracle error with the full SQL. Fix it in <em>Filter…</em>.</li>
+</ul>
+<h3 id="layer-source-format-advanced">Layer source format (advanced)<a class="anchor-link" href="#layer-source-format-advanced" aria-label="Link to this section">#</a></h3>
+<div class="code-block" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-text">stconn='MyOracleConn' table=&quot;OWNER&quot;.&quot;PARCELS&quot; (SHAPE) key='OBJECTID' type=MultiPolygonZ stcrs='EPSG:4326'
+   optional:  stforce2d='1'   stevw='1'   stgeomtype='polygon|line|point'   sql=&lt;Oracle WHERE clause&gt;
+</code></pre></div>
+<p>Python: <code>QgsVectorLayer(source, "Parcels", "stgeometry")</code></p>
+<hr />
+<h2 id="13-spatial-plan-per-view-and-standalone-connections">13. Spatial plan per view and standalone connections<a class="anchor-link" href="#13-spatial-plan-per-view-and-standalone-connections" aria-label="Link to this section">#</a></h2>
+<h3 id="index-or-plain-scan-chosen-for-every-map-read">Index or plain scan, chosen for every map read<a class="anchor-link" href="#index-or-plain-scan-chosen-for-every-map-read" aria-label="Link to this section">#</a></h3>
+<p>On a large table, the ST grid index (<code>sde.st_envintersects</code>) costs roughly a fixed amount <strong>per returned row</strong> (tens of µs). A full scan comparing the envelope columns (<code>SHAPE.MINX … MAXY</code>) has a fixed cost that depends on table size, not on the view. For views holding millions of features, the scan wins; for small views, the index wins.</p>
+<p>So for every map read the plugin estimates the rows in view:</p>
+<p><code>estimate = (view ∩ data extent area / data extent area) × table rows (Oracle statistics)</code></p>
+<p>It then picks one of three plans:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>Plan</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>View contains the whole data extent</td>
+<td>no spatial condition at all</td>
+</tr>
+<tr>
+<td>Estimated rows &gt; threshold (Auto: 10 % of the table, at least 50,000)</td>
+<td>plain scan with envelope conditions (<code>minx &lt;= :x2 AND maxx &gt;= :x1 …</code>)</td>
+</tr>
+<tr>
+<td>Otherwise</td>
+<td>ST grid index (<code>sde.st_envintersects</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p>For this to work the plugin needs the <strong>exact data extent</strong>. <code>SDE.LAYERS</code> can hold a much larger extent than the data (yours did). When a layer is added, the plugin runs a scan (always on since 1.7; earlier versions had a dialog option <em>"Compute exact data extent"</em>) (<code>MIN/MAX</code> of the envelope columns; for a versioned view: the unedited base rows plus the edited rows) and stores the result in the layer source (<code>stext=</code>). From then on, <em>Zoom to layer</em> is exact too. Because the data is live, each time the layer opens (e.g. a saved project) it starts at once with the stored extent and recomputes it in the background (a silent QGIS task, one per table within two minutes); the new extent replaces the old one when it is ready.</p>
+<p>When a layer is added, its detected key, geometry type, CRS and extent are now written into the layer source. Saved projects reopen with <strong>no detection queries</strong>.</p>
+<h3 id="standalone-connections-connectionsjson">Standalone connections: <code>connections.json</code><a class="anchor-link" href="#standalone-connections-connectionsjson" aria-label="Link to this section">#</a></h3>
+<p>The plugin no longer needs a QGIS Oracle connection. Fill in <code>connections.json</code> in the plugin folder (the zip ships it as a template). To keep it when the plugin is re-installed, save it as <code>st_geometry_connections.json</code> in your QGIS profile folder; that copy is used first:</p>
+<div class="code-block" data-lang="json"><div class="code-header"><span class="code-lang">JSON</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-json">{
+  &quot;connections&quot;: [
+    { &quot;name&quot;: &quot;GIS production&quot;, &quot;host&quot;: &quot;db-server&quot;, &quot;port&quot;: 1521, &quot;service_name&quot;: &quot;ORCL&quot;,
+      &quot;username&quot;: &quot;gis_reader&quot;, &quot;password&quot;: &quot;&quot;, &quot;schemas&quot;: [&quot;GIS_OWNER&quot;] }
+  ]
+}
+</code></pre></div>
+<ul>
+<li><strong>Where the file is looked for</strong> (the first that exists wins):
+  1. the path in the environment variable <code>ST_GEOMETRY_CONFIG</code>
+  2. <code>connections.json</code> in the plugin folder
+  3. <code>st_geometry_connections.json</code> in the QGIS profile folder, which survives plugin re-installs</li>
+<li>Instead of <code>host</code>/<code>port</code>/<code>service_name</code>, you can give a <code>dsn</code> (TNS alias or full descriptor).</li>
+<li><code>schemas</code> (optional) limits the table list to those owners.</li>
+<li><strong>Credentials:</strong> if <code>username</code> or <code>password</code> is empty, the user is asked once per QGIS session. Layers store only the connection <em>name</em> (<code>stcfg='GIS production'</code>), never the password, so project files contain no credentials.</li>
+<li><strong>Security:</strong> a password written in the file is plain text, readable by anyone who can read the file. Prefer an empty password (asked once per session), or a read-only database account limited to the needed schemas.</li>
+</ul>
+<h3 id="timing-log">Timing log<a class="anchor-link" href="#timing-log" aria-label="Link to this section">#</a></h3>
+<p>Off by default and not in the dialog since 1.7. When on, every map read writes two lines to <em>Log Messages → ST_Geometry</em>:</p>
+<ul>
+<li>a <code>start</code> line with the chosen plan (<code>spatial=index|scan|none</code>);</li>
+<li>an end line with <code>rows</code>, <code>wait_db</code> (Oracle plus network), <code>build</code> (Python), <code>qgis</code> (drawing) and <code>total</code>.</li>
+</ul>
+<hr />
+<h2 id="14-local-decoder-for-the-esri-points-blob">14. Local decoder for the Esri POINTS blob<a class="anchor-link" href="#14-local-decoder-for-the-esri-points-blob" aria-label="Link to this section">#</a></h2>
+<p>Measurements showed that the <strong>per-row conversion on the server</strong> (<code>sde.st_asbinary</code>, run in Esri's external process) was a main cost: many parallel sessions made drawing much faster. The plugin can skip that conversion. It reads the stored <code>POINTS</code> bytes and decodes them in Python on your PC.</p>
+<h3 id="the-format-reverse-engineered-from-synthetic-samples-no-real-data">The format (reverse engineered from synthetic samples, no real data)<a class="anchor-link" href="#the-format-reverse-engineered-from-synthetic-samples-no-real-data" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bytes 0–7</td>
+<td>Header (payload length, flags). Not needed for decoding.</td>
+</tr>
+<tr>
+<td>Bytes 8…</td>
+<td>A stream of variable-length signed integers. <strong>First byte:</strong> <code>0x80</code> = more bytes follow, <code>0x40</code> = negative, low 6 bits = value. <strong>Next bytes:</strong> <code>0x80</code> = more, low 7 bits = value.</td>
+</tr>
+<tr>
+<td>Vertices</td>
+<td>The first vertex is absolute. Every following vertex is the <strong>difference to the previous one</strong>, and the chain continues across rings and parts.</td>
+</tr>
+<tr>
+<td>Coordinates</td>
+<td><code>x = value / XYUNITS + FALSEX</code>, <code>y = value / XYUNITS + FALSEY</code>. The parameters come from <code>SDE.ST_SPATIAL_REFERENCES</code>.</td>
+</tr>
+<tr>
+<td>Z</td>
+<td>Follows the X/Y values. The exact layout is detected per layer.</td>
+</tr>
+<tr>
+<td>Polygon rings</td>
+<td><strong>No ring markers.</strong> A ring ends where it returns to its own start point (an exact integer comparison). Rings inside an earlier ring become its holes; rings outside start a new part (MultiPolygon).</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="safety-it-never-guesses-silently">Safety: it never guesses silently<a class="anchor-link" href="#safety-it-never-guesses-silently" aria-label="Link to this section">#</a></h3>
+<p><strong>Envelope check on every row.</strong> Esri stores each shape's bounding box (<code>MINX … MAXY</code>) next to its <code>POINTS</code>. Every locally decoded geometry, in batch or per row, must reproduce that box (within the coordinate grid). If it doesn't (for example an edit-table row written differently), the row is converted by Esri on the server instead. A wrongly decoded shape can therefore never be drawn in the wrong place. Cost: about 0.3 µs per feature.</p>
+<ol>
+<li><strong>Verification at layer load.</strong> For each layer, 300 rows are decoded locally <em>and</em> converted by Esri (<code>sde.st_asbinary</code>), then compared vertex by vertex: same parts, same rings, same coordinates within the grid resolution. Ring orientation is ignored, because it doesn't matter to QGIS.
+   - The decoder is switched on only for the shape types (entity codes) whose sample rows <strong>all</strong> matched.
+   - The Z layout is chosen the same way. If Z can't be verified but X/Y can, the decoder is used only for layers with <strong>Force 2D</strong> ticked.</li>
+<li><strong>Unverified shape types go to Esri.</strong> The SQL asks Oracle to convert only those rows:
+   <code>CASE WHEN SHAPE.entity IN (&lt;verified&gt;) THEN NULL ELSE sde.st_asbinary(SHAPE) END</code></li>
+<li><strong>Per-row fallback.</strong> If a single row doesn't decode cleanly (unexpected value count, unclosed ring), it's fetched once from Esri by its OBJECTID. For polygons with several rings, the decoded area is also checked against Esri's stored <code>AREA</code>.</li>
+<li><strong>Status</strong> is written to <em>Log Messages → ST_Geometry</em> when the layer loads (<code>local decoder ON entities=[8] … verified 300/300 rows</code> or the reason it's off). Every timing line shows <code>decoder=local|server</code> and <code>fallback=&lt;rows sent to Esri&gt;</code>.</li>
+</ol>
+<h3 id="settings">Settings<a class="anchor-link" href="#settings" aria-label="Link to this section">#</a></h3>
+<ul>
+<li>Always <em>local decoder where verified</em> (since 1.7 not a user choice): shapes the decoder can't verify still go to Esri's <code>st_asbinary</code>.</li>
+</ul>
+<h3 id="refinements">Refinements<a class="anchor-link" href="#refinements" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Verify once, not on every open.</strong> When a layer is added, the verified decoder settings and spatial-reference parameters are stored in the layer source (<code>stdec=</code>). So is the OBJECTID range used for splitting reads (<code>stkeys=</code>). Reopening a project runs no verification and no spatial-reference or key-range queries. Protection stays the same: only verified shape types are decoded locally, and any row that doesn't decode cleanly still goes to Esri. To re-verify (e.g. after changing Force 2D), re-add the layer.</li>
+<li><strong>The decoder writes the layer's Multi type directly</strong> (<code>MultiPolygon(Z)</code>, <code>MultiPoint(Z)</code>, <code>MultiLineString(Z)</code>), so features need no type conversion afterwards.</li>
+<li><strong>Faster inner loops:</strong> iterator-based integer parsing; ring splitting by integer closure without building a tuple per vertex; scaling by a precomputed inverse; and X/Y(/Z) interleaving through array slice assignment.</li>
+</ul>
+<hr />
+<h2 id="15-provider-side-simplification-fast-overview-inside-the-single-live-layer">15. Provider-side simplification (fast overview) inside the single live layer<a class="anchor-link" href="#15-provider-side-simplification-fast-overview-inside-the-single-live-layer" aria-label="Link to this section">#</a></h2>
+<p><strong>Goal:</strong> one live layer that stays fast when millions of features are in view, with no second layer and no cache.</p>
+<p><strong>How:</strong> when QGIS draws a layer with <em>Simplify geometry</em> on, its request carries the simplification threshold in map units (threshold pixels × the size of one pixel). The plugin keeps <strong>one query</strong> (the spatial filter runs once), but the geometry columns depend on each feature's stored envelope:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>What Oracle returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Large</strong> (envelope ≥ cell)</td>
+<td>full geometry (local decoder / Esri)</td>
+</tr>
+<tr>
+<td><strong>Sub-cell</strong> (envelope &lt; cell)</td>
+<td>only the id, the style attributes and its cell (<code>FLOOR(minx/cell), FLOOR(miny/cell)</code>). <strong>No geometry bytes, no Esri conversion, no decoding.</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>On your PC, sub-cell features with the <strong>same cell and the same style values are merged</strong>, and only the first one is drawn. Each merged cell is drawn as <strong>one cell-sized square</strong> (or a point/short line for point and line layers). A sub-pixel feature can't look different from a pixel anyway, so the map looks the same. The rows returned depend on <strong>screen size</strong>, not table size.</p>
+<p><strong>Exact everywhere else.</strong> Identify, selection, attribute table, export, processing and labels all use requests without the pixel information. They always get real geometries and real feature counts.</p>
+<p><strong>Side effects at small scales, worth knowing:</strong>
+- A <em>selected</em> feature that is smaller than a pixel may not be highlighted, because its pixel may be represented by a neighbour's id.
+- Styles based on geometry (e.g. colour by <code>$area</code>, geometry generators) see the pixel square for sub-pixel features.
+- Labels on sub-pixel features are placed on the pixel square. Such labels are usually hidden by label collision anyway.</p>
+<p><strong>Control: QGIS's own layer setting</strong> (1.7; no plugin setting) - Layer Properties → Rendering → <strong>Simplify geometry</strong>:
+- <strong>Simplify on provider side if possible</strong> - ticked: sub-threshold features are not fetched (this section); unticked: every shape is fetched and QGIS simplifies on your PC as for any provider. The plugin ticks it <strong>once</strong> for every ST Geometry layer that enters a project (marked in the project, so unticking it is kept).
+- <strong>Simplification threshold</strong> (pixels, default 1) - the cell size. Higher = faster but coarser when zoomed out.
+- <strong>Maximum scale at which the layer should be simplified</strong> - zoomed in past it, QGIS asks for no simplification and every shape is read.
+- <strong>Simplification algorithm</strong> - QGIS's own simplification of the shapes it draws; the plugin only decides which shapes are fetched.
+- <em>Simplify geometry</em> unticked: no simplification at all.</p>
+<p>The timing log shows <code>provider-simplify threshold=&lt;N&gt;px cell=&lt;cell size&gt;</code> on the start line and <code>cells=&lt;merged rows&gt;</code> on the end line.</p>
+<hr />
+<h2 id="16-shapes-supported-tested-in-qgis-423">16. Shapes supported (tested in QGIS 4.2.3)<a class="anchor-link" href="#16-shapes-supported-tested-in-qgis-423" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Shape</th>
+<th>Supported</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Polygon with one or more holes</td>
+<td>✅</td>
+<td>Holes stay empty. Tested: 1 hole, 2 holes.</td>
+</tr>
+<tr>
+<td>Multipart polygon</td>
+<td>✅</td>
+<td>Each exterior becomes its own part. Tested: 2 parts with a hole in one.</td>
+</tr>
+<tr>
+<td>Island inside a hole</td>
+<td>✅</td>
+<td>Becomes a separate part, like Esri's own output</td>
+</tr>
+<tr>
+<td>Lines, multipart lines, points, multipoints</td>
+<td>✅</td>
+<td>Each type is decoded locally only if verification passes; otherwise Esri converts it</td>
+</tr>
+<tr>
+<td><strong>Arcs / true curves</strong></td>
+<td>✅ (optional)</td>
+<td>See §17. With curves off, the ArcGIS densified shape is shown.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Test method:</strong> a synthetic table (3,000 features: buildings, parcels, holes, multipart, island-in-hole, Z values) encoded in Esri's <code>POINTS</code> format was served by a simulated Oracle to the real QGIS 4.2.3 engine. The results were compared with the reference geometry: parts, holes and coordinates matched, with 0 mismatches.</p>
+<hr />
+<h2 id="17-arcs">17. Arcs<a class="anchor-link" href="#17-arcs" aria-label="Link to this section">#</a></h2>
+<p>Esri stores every shape with its arcs already as short segments; that is what ArcGIS draws and what the plugin draws. Since 1.7 the plugin no longer reads the separate true-curve column (<code>SE_ANNO_CAD_DATA</code> / <code>GDB_GEOMATTR_DATA</code>) and has no arc settings - one way to draw, the same as ArcGIS, nothing to configure. Layers saved with arcs by an older version open with Esri's shape (their <code>starcs=</code> / <code>stcurve=</code> are dropped from the source).</p>
+<hr />
+<h2 id="18-profiled-optimisation-qgis-423">18. Profiled optimisation (QGIS 4.2.3)<a class="anchor-link" href="#18-profiled-optimisation-qgis-423" aria-label="Link to this section">#</a></h2>
+<p>Profiled with cProfile on 20,000 features inside QGIS 4.2.3. Each change was checked against the previous behaviour.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Change</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Batch decoding with numpy.</strong> Rows are consumed 1,000 at a time. The Esri <code>POINTS</code> blobs of a whole batch are decoded in one pass (integer parsing, signs, difference sums, grid scaling, ring-closure checks), and each feature then only gets its bytes sliced and handed to QGIS.</td>
+<td>Local decoding <strong>~2.5× faster</strong> (≈9 µs vs 23 µs per feature). Tested byte-identical to the per-feature decoder on 24,000 random features: 2D/3D, all four Z layouts, points, lines, polygons, truncated rows. <strong>0 differences.</strong></td>
+</tr>
+<tr>
+<td>Rows the batch can't handle (multi-ring polygons, truncated or mixed 2D/3D rows)</td>
+<td>Fall through to the unchanged per-feature path</td>
+</tr>
+<tr>
+<td>Raw WKB handed to QGIS directly (no <code>QByteArray</code> wrapper)</td>
+<td>−0.8 µs per feature</td>
+</tr>
+<tr>
+<td>Overview pixel cells written directly as WKB in the layer's type</td>
+<td><strong>2.2× faster</strong> per cell, identical geometry</td>
+</tr>
+<tr>
+<td>numpy missing</td>
+<td>Automatically falls back to per-feature decoding</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Result:</strong> the plugin plus QGIS costs about <strong>9 µs per feature with geometry</strong> and about 5.6 µs for attribute-only reads. Rows are handed over in whole batches (no per-row Python call); each binary geometry is one struct-packed header plus one slice of the coordinate buffer; batch-decoded geometries already have the layer type and skip the per-feature type check. An attempt to also build all binary geometries in a single numpy buffer turned out slower and was dropped. All test suites pass: 36/36 functional and 14/14 true-curve tests.</p>
+<hr />
+<h2 id="19-loading-polygons-as-lines-or-points">19. Loading polygons as lines or points<a class="anchor-link" href="#19-loading-polygons-as-lines-or-points" aria-label="Link to this section">#</a></h2>
+<p>Add-layer dialog → <strong>Load polygons as</strong> (polygon tables only):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Geometry per feature</th>
+<th>Layer type</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Polygons (default)</td>
+<td>as stored</td>
+<td>MultiPolygon(Z)</td>
+</tr>
+<tr>
+<td><strong>Lines</strong></td>
+<td>the polygon's boundary: every ring (outer rings and holes) becomes a line</td>
+<td>MultiLineString(Z)</td>
+</tr>
+<tr>
+<td><strong>Points</strong></td>
+<td>the <strong>centroid</strong>. If the centroid falls outside the polygon (U/L shapes, multipart features), QGIS's <em>point on surface</em> is used, a point guaranteed to lie inside. Z is taken from the polygon.</td>
+<td>Point(Z)</td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>Per layer, not global.</strong> The mode is stored in the layer source (<code>stgeomas='boundary'</code> or <code>'point'</code>), so the same table can be added several times, e.g. as polygons and as labelled points.</li>
+<li><strong>Where it happens.</strong> The conversion runs on your PC right after the geometry is decoded, so identify, selection and distance tools work on the lines or points. Spatial filtering still uses the polygon's envelope, which always contains its boundary and its interior point. In fast overview mode, merged pixel cells are drawn as points or short lines to match the layer type.</li>
+<li><strong>Attributes and feature ids</strong> are unchanged.</li>
+</ul>
+<hr />
+<h2 id="20-the-dialog-17-and-the-defaults">20. The dialog (1.7) and the defaults<a class="anchor-link" href="#20-the-dialog-17-and-the-defaults" aria-label="Link to this section">#</a></h2>
+<p><em>Add ST_Geometry Layer(s)…</em> opens one window with the connection on top and three tabs. The connection list shows every connection of <code>connections.json</code> (marked <code>[connections.json]</code>) and then the QGIS Oracle connections; the window opens on the one used last time. Each layer stores its own connection, so a project can mix connections.</p>
+<p><strong>Layers</strong> - <em>List tables</em>, search, the table list, <em>Query layer</em> and <em>Add selected</em>.</p>
+<p><em>Query layer</em> adds a layer defined by your own Oracle SQL, like a QGIS SQL query layer: it has <strong>exactly the columns and the records the SQL returns</strong> - columns, WHERE, GROUP BY / HAVING, ORDER BY, functions, joins with other tables and Esri spatial tests (<code>sde.st_intersects</code>, ...). Right-click the layer &gt; <strong>Edit query...</strong> changes the SQL in place (name and style kept; a wrong SQL shows Oracle's reason and the layer stays as it was). The editor suggests tables, the columns of a table after its alias and a dot (<code>t.</code>), Esri functions after <code>sde.</code> and the stored parts of a shape after <code>SHAPE.</code> (<code>len</code>, <code>area</code>, ...); Ctrl+Space shows them at any time.</p>
+<p>The fastest way to give every road that passes the WHERE the total length of all roads with its name (layer units, degrees for EPSG:4326):</p>
+<div class="code-block" data-lang="sql"><div class="code-header"><span class="code-lang">SQL</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-sql">SELECT t.NAME,
+       SUM(t.SHAPE.len) AS TOTAL_LEN
+FROM &quot;GIS&quot;.&quot;ROADS_EVW&quot; t
+WHERE t.NAME IS NOT NULL
+GROUP BY t.NAME
+</code></pre></div>
+<p>The layer: OBJECTID, NAME, TOTAL_LEN. Oracle sends one row per name (no sort, unlike <code>OVER (PARTITION BY ...)</code>); every road is joined to its name's row. For a SQL on the layer's own table, its WHERE also decides which roads are in the layer and is sent with every read, so roads it leaves out are never fetched.</p>
+<p>How it is read:</p>
+<ul>
+<li><strong>Fast</strong> - the SQL returns the table's key (OBJECTID) or table columns to join on, and no computed shape. The SQL runs <strong>once</strong> (when the layer loads, on reload and on <em>Edit query</em>); its rows are kept by key / join columns. Shapes and table columns come from the plugin's normal reader (spatial index, parallel sessions, local decoder) and only the SQL's records are shown. A one-table WHERE is sent with every read; with up to 5,000 keys (e.g. buildings intersecting sites) only those keys are read. The SQL's own columns can be used in the layer <strong>Filter</strong> (e.g. <code>"TOTAL_LEN" &gt; 1000</code>): the table has no such column, so the filter is split at its top-level ANDs - parts on table columns only go to Oracle, parts on SQL columns only filter the kept rows once in memory (QGIS expression syntax; then only the remaining keys are read), and a part using both (e.g. with OR) is tested on each feature. They are typed like Oracle columns, so expressions, labels and data-defined properties work on them. With GROUP BY, table columns selected but not grouped (e.g. <code>t.TYPE</code> next to <code>SUM(t.SHAPE.len) ... GROUP BY t.NAME</code>, which Oracle refuses with ORA-00979) are columns of each feature: the plugin leaves them out of the SQL it sends and reads them with the feature. <strong>Renderer rules on SQL columns are fast</strong>: a rule such as <code>CASE WHEN @map_scale &gt; 8000 THEN L &gt; 0.8 ... END</code> is tested once per row of the SQL (per name) at the current scale; only the features of the names that pass are read (up to 5,000 names: an IN list sent to Oracle; more: the others are dropped before their shapes are decoded).</li>
+</ul>
+<p><code>sql
+  SELECT b.OBJECTID, s.SITE_NAME
+  FROM "GIS"."BLDG_EVW" b, "GIS"."SITES" s
+  WHERE sde.st_intersects(b.SHAPE, s.SHAPE) = 1</code>
+* <strong>Computed shapes</strong> - the SQL returns a shape it computes (<code>sde.st_buffer</code>, <code>st_intersection</code>, ...) or no key: it runs once, Esri converts the shapes (<code>sde.st_asbinary</code>) and the features are kept in memory. The feature id is the key when the SQL returns it with unique values, otherwise the row number.</p>
+<p><code>t.SHAPE.len</code> / <code>t.SHAPE.area</code> are the length / area Esri stores with every shape, so no Esri function runs per row. Values kept from the SQL cost nothing when drawing, filtering or labelling - unlike a virtual field with an aggregate, which QGIS computes again on every redraw. The layer is named <em>TABLE query</em> and the SQL is saved in the project (<code>stquery=</code>, base64). Python console: <code>iface.activeLayer().reload()</code> runs the SQL again. The feature count is done by Oracle: <code>COUNT(*)</code> with the SQL's WHERE for a one-table SQL without HAVING (e.g. totals per name), otherwise with the SQL as a sub-query - no rows are sent, so it stays quick on millions of features.</p>
+<p>The options below are fixed for each layer when it is added:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Force 2D</td>
+<td><strong>Ticked</strong></td>
+<td>Smaller geometries; the decoder needs no Z verification</td>
+</tr>
+<tr>
+<td>Polygons as</td>
+<td>Polygons</td>
+<td>Lines (boundaries) or points (centroid inside); polygon tables only, ignored for others</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>General settings</strong> - saved in your QGIS profile and applied <strong>at once to every ST Geometry layer in the project</strong> (they are redrawn):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Fastest / default</th>
+<th>Reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parallel sessions</td>
+<td><strong>4</strong></td>
+<td>Large reads split into view strips (index plan) or OBJECTID ranges (scan).</td>
+</tr>
+<tr>
+<td>Plain scan above</td>
+<td><strong>10 %</strong> of the table (at least 50,000 rows)</td>
+<td>Measured break-even: the ST index costs ~70 µs per row in view, a full envelope scan ~7 µs per table row.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Simplification is QGIS's own layer setting (Layer Properties → Rendering → <em>Simplify on provider side</em>, section 15).</p>
+<p>Two buttons: <em>Restore defaults</em> resets parallel sessions and plain scan to their defaults (the fastest values) and removes settings of older versions; <em>Run tests</em> checks the table selected in the Layers tab (section 23).</p>
+<p><strong>Change source</strong> - moves the project's layers of one connection to another, e.g. from the dev database to the production one. <em>Source DB</em>: the connections the project's layers use, with their number of layers. <em>Source scheme</em>: the schemes of those layers (with their number) - only the layers of the chosen scheme are listed, each with a tick box, <strong>all ticked</strong>; untick the ones to leave where they are (<em>Select / Clear all</em>). <em>Target DB</em>: any connection. <em>Target scheme</em>: read from the target DB (schemes with ST_GEOMETRY / PostGIS tables), the same name as the source scheme by default (in the target's case); choosing another one renames every target table at once - the typed ones too - and inside query layers' SQL (never inside quoted text). The table has six columns: <strong>Layer, Source table, Source filter, Target table, Target filter, Result</strong>. Target table and Target filter are filled <strong>at once</strong> (a preview: catalog reads only, nothing run) and follow every choice - target DB and scheme, Oracle &lt;-&gt; PostgreSQL translation of filters and query layers, ticked domain fields. Only these two columns can be changed: double-click to type another table (e.g. one with a suffix, <code>public.buildings_poly</code>) or filter; a query layer's SQL is fixed in <strong>Edit...</strong> (or double-click its target table). Emptying a typed table goes back to the found name. <strong>Check</strong> tests every layer on the new connection without changing anything: the table with its geometry and key columns exists, the layer's columns exist (missing ones → WARNING, the layer is still moved), its filter and a query layer's SQL are valid there (parsed only, no rows read). <strong>Change</strong> moves the layers that passed; each keeps its id, name, style, labels, filter, query, joins, forms and place in the Layers panel, and what was measured on the old database (extent, row count, verified decoder) is measured again on the new one. <strong>Undo</strong> puts them back. Save the project to keep the change. <strong>Edit...</strong> (or a double-click on a layer of the results) changes by hand what a layer gets on the new connection - its table (<code>OWNER.TABLE</code>), a query layer's SQL and the filter, prefilled with what Check found; the next <strong>Check</strong> tests those values (a second Check is the validation), and <em>Change</em> stays off until then. <em>Reset</em> in that window goes back to what Check finds.</p>
+<p><strong>Between PostgreSQL (PostGIS) and ST Geometry.</strong> <em>Source DB</em> also lists the project's PostgreSQL layers (by saved connection or service); <em>Target DB</em> also lists QGIS's saved PostgreSQL connections and the services of <code>pg_service.conf</code> (<code>PGSERVICEFILE</code>, <code>%APPDATA%\postgresql\.pg_service.conf</code>, <code>~/.pg_service.conf</code>, <code>PGSYSCONFDIR</code>). Scheme and table names take the target's case (<code>a.buildings</code> &lt;-&gt; <code>B.BUILDINGS</code>; the target scheme follows the target DB). The geometry column and key come from the target: Esri's ST_GEOMETRY column and registered row id in Oracle, <code>geometry_columns</code> and the primary key in PostgreSQL. Filters and query layers are translated (<code>src/sqlconv.py</code>): <code>t.SHAPE.len</code> &lt;-&gt; <code>ST_Length(t.geom)</code> (also <code>.area</code>, <code>.minx</code>...), <code>sde.st_intersects(a, b) = 1</code> &lt;-&gt; <code>ST_Intersects(a, b)</code>, <code>sde.st_*</code> &lt;-&gt; <code>st_*</code>, <code>NVL</code> -&gt; <code>COALESCE</code>, <code>MINUS</code> &lt;-&gt; <code>EXCEPT</code>, <code>LIMIT n</code> -&gt; <code>FETCH FIRST n ROWS ONLY</code>, quoted names' case; text in quotes is never changed. Oracle-only (ROWNUM, DECODE, CONNECT BY, <code>(+)</code>, DUAL) or PostgreSQL-only (<code>::</code> casts, ILIKE, ST_DWithin) SQL fails Check with the reason. A plugin query layer becomes a PostgreSQL SQL layer returning the same features and columns: the table's rows joined to the SQL (by key, or by the GROUP BY columns with the same WHERE), keyed by the table's primary key; a PostgreSQL SQL layer becomes a plugin query layer (its key column -&gt; the Esri row id). Check runs every new source on the target (no rows read). Style and labels are kept even when the old database cannot be reached; field aliases and form widgets are kept when only the case of a field name changes. Feature ids differ between the two databases (saved selections by id do not carry over). Moved layers get the fixed options of the Add dialog (versioned view, domain / subtype descriptions); choosing the same connection as source and target DB adds them to layers that lack them. QGIS DB Manager's <code>_uid_</code> wrapper is removed, <code>AS</code> before table aliases dropped, tables without scheme get the target scheme, and the PostgreSQL key column (<code>gid</code>, <code>id</code>, ...) becomes Esri's row id.</p>
+<p><strong>Domain values (2.1)</strong> - between the owners and the results: when the new database keeps a domain's <em>description</em> in a field where this one keeps the <em>code</em> (or the reverse), tick those fields and Check / Change rewrite the values written in the project. See <strong>§26</strong>.</p>
+<p><strong>Scheme</strong> - the geodatabase scheme read directly from the XML in <code>SDE.GDB_ITEMS</code> (ArcSDE XML storage too), in ArcGIS terms: <strong>Feature Classes</strong>, <strong>Tables</strong> and <strong>Domains</strong> (Coded Value / Range). Click a feature class or table to see its <strong>Subtype Field</strong>, <strong>Default Subtype</strong> and a grid with its <strong>fields as rows and subtypes as columns</strong> (<code>code - description</code>); each cell is the <strong>domain</strong> of that field in that subtype (the field's default domain where the subtype sets none). Click a domain - in the grid or in the list - to see <strong>Domain Type, Description, Field Type, Split / Merge Policy</strong> and its <strong>Code / Description</strong> list (or <strong>Minimum / Maximum Value</strong> of a range domain). Items are read when opened, and read again each time a project is opened (or with <em>Refresh</em>). Only the <strong>tables <em>List tables</em> shows</strong> are listed (the <code>schemas</code> of the connection in <code>connections.json</code>), and only the <strong>domains they use</strong> (from <code>SDE.GDB_ITEMRELATIONSHIPS</code>; every domain if that is not readable).</p>
+<p><strong>Fixed (not in the dialog):</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th></th>
+<th>Always</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Driver</td>
+<td>Auto: python-oracledb, fallback Qt OCI</td>
+<td>Bulk fetch with inline LOBs</td>
+</tr>
+<tr>
+<td>Geometry decoding</td>
+<td>Local decoder where verified</td>
+<td>Unverifiable shapes still go to Esri</td>
+</tr>
+<tr>
+<td>Versioned view</td>
+<td><code>&lt;TABLE&gt;_EVW</code> when it exists; layer name ends with <strong>EVW</strong></td>
+<td>Hybrid read keeps it fast</td>
+</tr>
+<tr>
+<td>Geometry type</td>
+<td>Auto-detected</td>
+<td></td>
+</tr>
+<tr>
+<td>Domain / subtype descriptions</td>
+<td>On, read again each time the project is opened</td>
+<td>Table shows descriptions, queries use codes</td>
+</tr>
+<tr>
+<td>Exact data extent</td>
+<td>On, recomputed in the background each time the project is opened</td>
+<td>Needed for the index/scan choice; data is live</td>
+</tr>
+<tr>
+<td><code>&lt;FIELD&gt;_DESC</code> fields</td>
+<td>Not added</td>
+<td>Descriptions are shown instead of codes</td>
+</tr>
+<tr>
+<td>Timing log</td>
+<td>Off</td>
+<td></td>
+</tr>
+<tr>
+<td>Connection pool</td>
+<td>up to 64 sessions</td>
+<td>Room for several layers drawing in parallel</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>Note for the DBA:</strong> drawing one large layer can use up to 4 sessions by default. If that's too many for a shared database, lower <em>Parallel sessions</em> (1 = a single session).</p>
+</blockquote>
+<hr />
+<h2 id="21-tuning-on-your-own-database">21. Tuning on your own database<a class="anchor-link" href="#21-tuning-on-your-own-database" aria-label="Link to this section">#</a></h2>
+<p>The ideal settings depend on your Oracle server: CPU, load, network and index behaviour. <em>Fastest settings</em> applies values measured on typical servers; if a shared database needs fewer sessions, lower <em>Parallel sessions</em>. (The <em>Tune</em>, <em>Diagnostics</em> and <em>Benchmark</em> buttons were removed in 1.7 to keep the dialog simple.)</p>
+<p><strong>Why the strategy changed in 1.3.</strong> Earlier versions split parallel index reads with <code>MOD(OBJECTID, N)</code>, which repeated the full ST index search in every session. The fast overview also used two queries, which ran the spatial filter twice. Both multiplied work on the database server. In 1.3:
+- parallel index reads are split into <strong>view strips</strong>, so the index work is divided between sessions;
+- the overview is a <strong>single query</strong>.</p>
+<hr />
+<h2 id="22-domain-and-subtype-descriptions">22. Domain and subtype descriptions<a class="anchor-link" href="#22-domain-and-subtype-descriptions" aria-label="Link to this section">#</a></h2>
+<p>Add-layer dialog → <strong>Domain / subtype descriptions</strong> (ticked by default). The plugin reads the geodatabase's standard Esri XML <strong>once when the layer loads</strong> from <code>SDE.GDB_ITEMS</code>:
+- the <strong>feature class item</strong>: each field's default domain, the subtype field, and per subtype the domain of each field;
+- the <strong>coded-value domain items</strong>: code → description.</p>
+<h3 id="a-description-fields-raw-values-kept">A: description fields (raw values kept)<a class="anchor-link" href="#a-description-fields-raw-values-kept" aria-label="Link to this section">#</a></h3>
+<p><em>(Since 1.7 not offered in the dialog: the table shows descriptions instead of codes - see B. A layer source with <code>stdesc='1'</code> still gets these fields.)</em> Every field that has a domain gets a text field <strong><code>&lt;FIELD&gt;_DESC</code></strong>, and the subtype field gets <strong><code>&lt;SUBTYPE&gt;_DESC</code></strong> with the subtype names. For each feature:</p>
+<div class="code-block" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">Copy</button></div><pre><code class="language-text">(feature's subtype code, field)  →  domain  →  code  →  description
+</code></pre></div>
+<p>So the <strong>same code can mean different things in different subtypes</strong>, and each feature gets the description of <em>its own</em> subtype's domain. If a subtype defines no domain for a field, the field's default domain applies, as in ArcGIS. NULL codes give NULL descriptions.</p>
+<p>The description fields behave like any other field: attribute table, identify, labels, styles (e.g. categorized by <code>LANDUSE_DESC</code>), filters and unique values. They're computed on your PC with a dictionary lookup per value; when only a description field is requested, the plugin fetches the raw and subtype columns it needs automatically.</p>
+<h3 id="b-value-map-widgets-descriptions-instead-of-codes">B: Value Map widgets (descriptions instead of codes)<a class="anchor-link" href="#b-value-map-widgets-descriptions-instead-of-codes" aria-label="Link to this section">#</a></h3>
+<p>Applied automatically to <strong>every</strong> ST Geometry layer with descriptions that enters a project: added from the dialog, the Browser, a script, or a reloaded project. Widgets you've changed yourself are kept.</p>
+<p>Raw fields whose domain is <strong>the same for every subtype</strong>, and the subtype field itself, also get a QGIS <strong>Value Map</strong> widget, so the attribute table and forms show descriptions instead of codes. Fields whose domain <strong>differs between subtypes</strong> don't get one: QGIS gives a field only one value list, so a value map there would be wrong for some features. Their <code>_DESC</code> field is exact.</p>
+<p><strong>What you see:</strong> the attribute table and forms show the description instead of the code (Value Map); <em>Filter… / Query Builder</em> lists values as <code>code - description</code> and inserts the code (<code>TYPE = 11</code>); the expression builder shows <code>description [code]</code>. Where a code means different things per subtype, all meanings are shown (<code>Res-1 / Com-1</code>). The <strong>Scheme</strong> tab shows which domain each subtype uses.</p>
+<p>The raw values are never changed. (Databases that store the <em>description</em> itself in the field: see §26 - such fields get no value map.) If <code>SDE.GDB_ITEMS</code> isn't readable for your user, the layer loads without descriptions and the log says why.</p>
+<p>Geodatabases created with ArcSDE XML storage (<code>XML_COLUMN_STORAGE = SDE_XML</code>) keep only a document ID in <code>GDB_ITEMS.DEFINITION</code>; the plugin then reads the document from <code>SDE.SDE_XML_DOC&lt;n&gt;</code> (plain or compressed). Your user also needs SELECT on that table (and ideally on <code>SDE.SDE_XML_COLUMNS</code>).</p>
+<p><em>Run tests</em> also prints a <strong>Domains code</strong> line: short codes only, with no table, field or domain names, so it can be typed by hand from a closed network (legend in <code>src/xmldiag.py</code>).</p>
+<hr />
+<h2 id="23-run-tests-self-check-on-your-database">23. Run tests (self-check on your database)<a class="anchor-link" href="#23-run-tests-self-check-on-your-database" aria-label="Link to this section">#</a></h2>
+<p>General settings tab → <strong>Run tests</strong> checks the table selected in the Layers tab end to end and prints one line per check: <strong>OK</strong>, <strong>INFO</strong> (works, with a note), <strong>WARNING</strong> (works, but slower or incomplete) or <strong>PROBLEM</strong> (with the reason and what to do).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Check</th>
+<th>What it verifies</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Plugin</td>
+<td>The installed version is the one QGIS is using. An older copy still loaded after an update → <em>restart QGIS</em>. Two copies installed → uninstall both, install once.</td>
+</tr>
+<tr>
+<td>Driver, numpy</td>
+<td>python-oracledb (fast, parallel) and numpy (batch decoding) available</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>Connects. Typical Oracle errors are explained: wrong password, unknown service, network, locked account…</td>
+</tr>
+<tr>
+<td>Table</td>
+<td>The table opens as a layer (key column, fields)</td>
+</tr>
+<tr>
+<td>Geometry decoding</td>
+<td>The local decoder is active, or why Esri converts on the server</td>
+</tr>
+<tr>
+<td>Esri ST functions</td>
+<td><code>sde.st_envintersects</code> works (Esri's extproc library is set up)</td>
+</tr>
+<tr>
+<td>Reading</td>
+<td>Features read in a test area = Oracle's count, and every shape is where Esri's envelope says</td>
+</tr>
+<tr>
+<td>Parallel sessions</td>
+<td>N sessions return exactly the same features as one session</td>
+</tr>
+<tr>
+<td>Versioned view</td>
+<td>The fast hybrid read is active <strong>and</strong> returns exactly the same features as <code>&lt;TABLE&gt;_EVW</code>; otherwise why it reads <code>_EVW</code> directly</td>
+</tr>
+<tr>
+<td>Domains</td>
+<td><code>SDE.GDB_ITEMS</code> readable (if not: <em>GRANT SELECT ON SDE.GDB_ITEMS</em> for your user), feature class found and how, number of description fields, value maps and subtypes</td>
+</tr>
+<tr>
+<td>Rendering</td>
+<td>A real QGIS render of the test area finishes without errors</td>
+</tr>
+</tbody>
+</table></div>
+<p>The test area is a small square around the table's first feature, so the checks stay quick on large tables. The check is read-only. The full report is also written to <em>Log Messages → ST_Geometry</em>.</p>
+<p><strong>If a layer has no descriptions:</strong> run the tests on that table. The <em>Domains</em> line names the cause. For a console check of an existing layer there's also <code>tools/st_domains_check.py</code>.</p>
+<hr />
+<h2 id="24-edge-cases">24. Edge cases<a class="anchor-link" href="#24-edge-cases" aria-label="Link to this section">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Situation</th>
+<th>What happens</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>NULL or empty shape</strong></td>
+<td>The row is in the attribute table but is not drawn.</td>
+<td>Nothing. Filter with <code>SHAPE IS NOT NULL</code> in a query layer if you don't want those rows.</td>
+</tr>
+<tr>
+<td><strong>Shape the local decoder can't verify</strong> (new entity type, unusual Z layout, edit-table row written differently)</td>
+<td>Esri converts it on the server (<code>sde.st_asbinary</code>). It is never guessed.</td>
+<td>Nothing. The log shows <code>fallback=&lt;n&gt;</code> and <code>decoder=server</code>.</td>
+</tr>
+<tr>
+<td><strong>Edited row with another SRID</strong> in a versioned table</td>
+<td>Converted with <code>sde.st_transform</code>. If that fails, it is not drawn.</td>
+<td>Run tests; check the <strong>Sea code</strong> line (§10).</td>
+</tr>
+<tr>
+<td><strong>Feature drawn in the wrong place</strong></td>
+<td>Shapes are checked against Esri's stored envelope on every path, so this means a CRS problem, not decoding.</td>
+<td>Check the layer CRS and the project CRS. Select the feature, then Run tests → Sea code.</td>
+</tr>
+<tr>
+<td><strong>Table registered as versioned but delta tables not visible to your user</strong></td>
+<td><code>_EVW</code> is read directly. The result is correct but slower.</td>
+<td>Ask for SELECT on <code>A&lt;n&gt;</code> / <code>D&lt;n&gt;</code>, or accept the speed.</td>
+</tr>
+<tr>
+<td><strong><code>SDE.GDB_ITEMS</code> not readable</strong></td>
+<td>The layer loads without descriptions; the log says why.</td>
+<td><code>GRANT SELECT ON SDE.GDB_ITEMS</code> (and <code>SDE.SDE_XML_DOC&lt;n&gt;</code> for XML storage).</td>
+</tr>
+<tr>
+<td><strong>Same code with different meanings per subtype</strong></td>
+<td>No Value Map on that field (it would be wrong for some features).</td>
+<td>Use the <em>Scheme</em> tab, or a layer with <code>stdesc='1'</code> for <code>&lt;FIELD&gt;_DESC</code> fields.</td>
+</tr>
+<tr>
+<td><strong>GROUP BY with columns that are not grouped</strong> (ORA-00979 in Oracle)</td>
+<td>Plain table columns are read per feature, and the SQL Oracle runs leaves them out.</td>
+<td>Nothing. Computed columns that are not grouped must still be aggregated (<code>MAX(...)</code>).</td>
+</tr>
+<tr>
+<td><strong>Query SQL returns duplicate keys</strong></td>
+<td>Fast mode keeps one SQL row per key, so the feature gets one of them and the others are dropped. In computed-shape mode the feature id falls back to the row number.</td>
+<td>Make the SQL return one row per key (GROUP BY or DISTINCT).</td>
+</tr>
+<tr>
+<td><strong>Query layer filter uses an SQL column with Oracle functions</strong></td>
+<td>That part is QGIS expression syntax (it runs on your PC). <code>NVL(L,0) &gt; 1</code> fails; <code>coalesce("L",0) &gt; 1</code> works.</td>
+<td>Use QGIS functions in parts that use the SQL's columns.</td>
+</tr>
+<tr>
+<td><strong>Rule uses <code>@map_scale</code> on a query layer</strong></td>
+<td>Tested once per SQL row at each scale (fast).</td>
+<td>Nothing. In the layer filter use plain SQL; <code>@map_scale</code> is not allowed there.</td>
+</tr>
+<tr>
+<td><strong>More than 5,000 keys / names pass a filter</strong></td>
+<td>Rows are read and dropped on your PC before decoding; the count is done by reading.</td>
+<td>Narrow the SQL, or accept slower first draws at small scales.</td>
+</tr>
+<tr>
+<td><strong>Saved project opened on a PC without the connection</strong></td>
+<td>The layer can't connect; the ST_Geometry log says why.</td>
+<td>Create the connection with the <strong>same name</strong>, or use <em>Change source</em>.</td>
+</tr>
+<tr>
+<td><strong>Credentials not saved</strong></td>
+<td>Asked once per QGIS session for each connection.</td>
+<td>Expected. Save them in a QGIS auth config if you prefer.</td>
+</tr>
+<tr>
+<td><strong>Change source to the same connection</strong> (source DB = target DB)</td>
+<td>Adds the fixed options (versioned view, descriptions) to layers that lack them (moved by 1.8, or older). Nothing else changes.</td>
+<td>Use it as a repair.</td>
+</tr>
+<tr>
+<td><strong>Scheme differs only in case</strong> (<code>gis</code> ↔ <code>GIS</code>)</td>
+<td>Follows the target's case automatically, also inside query SQL.</td>
+<td>Check the <em>Target scheme</em> before <em>Check</em>.</td>
+</tr>
+<tr>
+<td><strong>PostgreSQL SQL layer from QGIS DB Manager</strong></td>
+<td>The <code>_uid_</code> wrapper is removed and the key column (<code>gid</code>, <code>id</code>, …) becomes Esri's row id.</td>
+<td>If the key isn't one of those names, fix it with <em>Edit...</em>.</td>
+</tr>
+<tr>
+<td><strong>SQL with <code>ROWNUM</code>, <code>DECODE</code>, <code>CONNECT BY</code>, <code>(+)</code>, <code>DUAL</code></strong> (to PostgreSQL) or <strong><code>::</code>, <code>ILIKE</code>, <code>ST_DWithin</code></strong> (to Oracle)</td>
+<td>Check fails with the reason.</td>
+<td><em>Edit...</em> → rewrite the SQL in the target's syntax → <em>Check</em>.</td>
+</tr>
+<tr>
+<td><strong>Geometry column named differently</strong> in the two databases (<code>geom</code> ↔ <code>SHAPE</code>)</td>
+<td>Renamed inside the translated SQL.</td>
+<td>Check the translated SQL in <em>Edit...</em> if the SQL uses more than one table's shape.</td>
+</tr>
+<tr>
+<td><strong>Old database not reachable</strong> during <em>Change source</em></td>
+<td>Style, labels, aliases and widgets are still kept. Columns of the old layer can't be compared.</td>
+<td>Check the moved layers' styles once.</td>
+</tr>
+<tr>
+<td><strong>Field names change case</strong> (Oracle <code>NAME</code> ↔ PostgreSQL <code>name</code>)</td>
+<td>Aliases and form widgets are moved. Expressions in styles and labels that quote the old case (<code>"NAME"</code>) may need updating.</td>
+<td>Look at styles and labels after a move.</td>
+</tr>
+<tr>
+<td><strong>Domain values: the same code means different things per subtype</strong></td>
+<td>Each comparison is written per subtype with the subtype field; a categorized style becomes rule-based.</td>
+<td>Make sure the subtype field is a column of the layer (query layers) and tick it if it holds names on the target.</td>
+</tr>
+<tr>
+<td><strong>Domain values: a description used in a filter does not exist</strong> (typo, other spelling)</td>
+<td><em>Descriptions -&gt; codes</em> leaves it and reports <code>no code has this value</code>.</td>
+<td>Fix the value by hand.</td>
+</tr>
+<tr>
+<td><strong>Domain values: <code>"F" &gt; 10</code>, <code>LIKE</code>, <code>CASE "F" WHEN</code></strong></td>
+<td>Not changed, reported as WARNING by Check.</td>
+<td>Rewrite by hand after <em>Change</em> (e.g. <code>"F" IN (...)</code>).</td>
+</tr>
+<tr>
+<td><strong>A Check result edited and then From / To changed</strong></td>
+<td>The edits are cleared (they named tables of the old target).</td>
+<td>Edit again after choosing the new target.</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="25-things-to-check-in-your-project">25. Things to check in your project<a class="anchor-link" href="#25-things-to-check-in-your-project" aria-label="Link to this section">#</a></h2>
+<p><strong>Once per PC / profile</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>The plugin version in <em>Plugins → Installed</em> is the one you installed, with no "older copy still active" message. Otherwise restart QGIS.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>The connection names match the ones the project uses (QGIS Oracle connection, or <code>st_geometry_connections.json</code> in the profile folder).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span><em>Run tests</em> on one large table of each database: all lines are <strong>OK</strong> or <strong>INFO</strong>. Read every <strong>WARNING</strong> and <strong>PROBLEM</strong> line (§23).</span></label></p>
+<p><strong>Per database (ask the DBA if a test fails)</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Esri's <code>extproc</code> is working: the <em>Esri ST functions</em> test is OK.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>SELECT on <code>SDE.GDB_ITEMS</code> for domains, on <code>SDE.TABLE_REGISTRY</code> and <code>SDE.LAYERS</code> for keys and extents, and on <code>A&lt;n&gt;</code> / <code>D&lt;n&gt;</code> for the fast versioned read.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Table statistics are up to date (the row estimate used to choose between index and scan comes from them).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>An index on columns that query layers group or join by (e.g. <code>NAME</code>) when the 5,000-value IN list is used.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>The DBA accepts up to <em>Parallel sessions</em> (default 4) sessions per drawing layer.</span></label></p>
+<p><strong>Per layer</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>The layer name ends with <strong>EVW</strong> for versioned tables (otherwise it's reading the base table, which misses uncompressed edits).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Domain fields show descriptions in the attribute table.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>The CRS is right, and the layer sits where ArcGIS shows it.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Large layers have scale-dependent visibility, or <em>Simplify on provider side</em> ticked with a sensible <em>maximum scale</em> (§15).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Styles that depend on exact geometry (<code>$area</code>, geometry generators) are not used at scales where the fast overview is active (§7).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Query layers: the feature count is what you expect, and SQL columns have values. Remember to refresh them after the data changes (§11).</span></label></p>
+<p><strong>After Change source</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Every row was OK or WARNING. Read each WARNING (missing columns).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Open the attribute table of a few moved layers; style, labels, filters and forms look as before.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Layers moved by version 1.8 (or older) have the fixed options. If not, run <em>Change source</em> with the same source and target DB as a repair.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Expressions that quote field names in another case (Oracle ↔ PostgreSQL) still work.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>Domain values (codes ↔ descriptions): read every WARNING of Check (comparisons it could not change), then look at the filters and rule-based styles of a few layers; the counts in the attribute table / rules should match the old database.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span><strong>Save the project</strong> (<em>Undo</em> is only kept until QGIS closes).</span></label></p>
+<hr />
+<h2 id="26-domain-values-codes--descriptions-between-databases">26. Domain values: codes ↔ descriptions between databases<a class="anchor-link" href="#26-domain-values-codes--descriptions-between-databases" aria-label="Link to this section">#</a></h2>
+<h3 id="when-you-need-it">When you need it<a class="anchor-link" href="#when-you-need-it" aria-label="Link to this section">#</a></h3>
+<p>Some databases keep a domain's <strong>description</strong> in the field instead of its <strong>code</strong>: <code>BUILDINGS_TYPE = 'Agriculture building'</code> where the geodatabase you work on keeps <code>100</code>. A project made on one cannot simply be moved to the other: every value written in it (filters, rules, labels, styles) names codes where the other database has descriptions. <em>Domain values</em> in the <strong>Change source</strong> tab rewrites those values while the layers move.</p>
+<p>The codes and descriptions come from the geodatabase XML (<code>SDE.GDB_ITEMS</code>, the same as the <em>Scheme</em> tab shows): the layer's own geodatabase for ST Geometry layers, the target's for PostgreSQL layers moving to ST Geometry. Moving between two PostgreSQL databases there is no geodatabase to read, so nothing is listed.</p>
+<h3 id="step-by-step">Step by step<a class="anchor-link" href="#step-by-step" aria-label="Link to this section">#</a></h3>
+<ol>
+<li><em>Change source</em> tab: choose the source and target DB and scheme, as usual.</li>
+<li><strong>Domain values</strong> row (above the layer table):
+   - <strong>Direction:</strong> <em>Codes -&gt; descriptions</em> (the new database keeps descriptions) or <em>Descriptions -&gt; codes</em> (back).
+   - <strong>Fields:</strong> the drop-down list of tick boxes holds every field with a domain, and the subtype field (marked <em>(subtype)</em>), of the From layers, with the number of layers that have it. It shows <em>n of m ticked</em>; <em>Select / Clear all</em> ticks all fields, or unticks all when all are ticked. Tick the fields whose values the new database keeps the other way - the <em>Target filter</em> (and query SQL) changes at once. Tick the subtype field too if it holds subtype <strong>names</strong> there.
+   - Fields of loaded ST Geometry layers are listed at once. PostgreSQL layers' fields are listed after the first <em>Check</em> (the target's XML is read then): Check, tick, Check again.</li>
+<li><strong>Check</strong> - nothing changes yet. Each layer's result shows <code>domains: N value(s) changed</code>; anything that could not be changed is listed after <code>check:</code> and the layer is a <strong>WARNING</strong> (it can still be moved). The new filter and query SQL are run on the target like any other Check.</li>
+<li><strong>Apply</strong> - the layers move and their values are rewritten. <strong>Undo</strong> puts back the sources <strong>and</strong> the previous styles.</li>
+<li>Save the project. Then look at a few layers (§25).</li>
+</ol>
+<p>Same connection in From and To with ticked fields rewrites the values only - for a project already moved to the other database without them.</p>
+<h3 id="what-is-rewritten">What is rewritten<a class="anchor-link" href="#what-is-rewritten" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Where</th>
+<th>How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Layer filter</td>
+<td>In the target's SQL (Oracle or PostgreSQL), checked on the target</td>
+</tr>
+<tr>
+<td>Query layer SQL (plugin query layer or PostgreSQL SQL layer)</td>
+<td>Every table column of a ticked field, also columns the layer does not show (<code>WHERE t.ZONE IN (...)</code>)</td>
+</tr>
+<tr>
+<td>Rule-based styles and rule-based labels</td>
+<td>Each rule's filter</td>
+</tr>
+<tr>
+<td>Label expression, data-defined properties (colour, size, visibility...)</td>
+<td>The expression</td>
+</tr>
+<tr>
+<td>Virtual fields, default values, constraints, conditional styles, display expression</td>
+<td>The expression</td>
+</tr>
+<tr>
+<td>Categorized style on a ticked field</td>
+<td>Category values become descriptions (or codes). If a category's code means different things per subtype, the style becomes <strong>rule-based</strong> with one exact rule per category, keeping each symbol and label.</td>
+</tr>
+<tr>
+<td>Value Map widgets</td>
+<td>Removed from fields that now hold descriptions; the plugin adds none there (the layer source lists them: <code>stdescvals=</code>). Back to codes, the plugin's value maps return.</td>
+</tr>
+</tbody>
+</table></div>
+<p>Only comparisons with plain values are changed: <code>=</code>, <code>&lt;&gt;</code>, <code>!=</code>, <code>IN (...)</code>, <code>NOT IN (...)</code>, in either order (<code>10 = "F"</code>), anywhere in an expression (inside <code>CASE WHEN</code>, with <code>AND</code> / <code>OR</code> / <code>NOT</code>).</p>
+<h3 id="examples">Examples<a class="anchor-link" href="#examples" aria-label="Link to this section">#</a></h3>
+<p>Domains of the examples: <code>BUILDINGS_TYPE</code> (subtype field) 100 = Agriculture building, 200 = Resident building. <code>MATERIALS</code> 10 = Wood for agriculture buildings, Stone for resident buildings; default domain (other subtypes): 10 = Wood. <code>ZONE</code> has one domain for all subtypes: A = Zone A.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Before (codes)</th>
+<th>After (<em>Codes -&gt; descriptions</em>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>"ZONE" = 'A'</code></td>
+<td><code>"ZONE" = 'Zone A'</code> (same meaning everywhere: one plain comparison)</td>
+</tr>
+<tr>
+<td><code>"BUILDINGS_TYPE" = 100</code></td>
+<td><code>"BUILDINGS_TYPE" = 'Agriculture building'</code> (subtype field ticked)</td>
+</tr>
+<tr>
+<td><code>"MATERIALS" = 10</code></td>
+<td><code>(("BUILDINGS_TYPE" = 'Resident building' AND "MATERIALS" = 'Stone') OR (("BUILDINGS_TYPE" IS NULL OR "BUILDINGS_TYPE" NOT IN ('Resident building')) AND "MATERIALS" = 'Wood'))</code></td>
+</tr>
+<tr>
+<td><code>"MATERIALS" &lt;&gt; 10</code></td>
+<td>the same with <code>&lt;&gt;</code> in each part</td>
+</tr>
+<tr>
+<td><code>"MATERIALS" IN (10, 20)</code></td>
+<td>per subtype: <code>"MATERIALS" IN ('Stone', 'Brick')</code> ...</td>
+</tr>
+<tr>
+<td><code>"MATERIALS" = 99</code> (no description)</td>
+<td>unchanged: the code stays</td>
+</tr>
+<tr>
+<td><code>"MATERIALS" &gt; 10</code></td>
+<td>unchanged, reported</td>
+</tr>
+</tbody>
+</table></div>
+<p>Back (<em>Descriptions -&gt; codes</em>), <code>"MATERIALS" = 'Stone'</code> becomes the code of <em>Stone</em> in each subtype, e.g. <code>(("BUILDINGS_TYPE" = 100 AND "MATERIALS" = 30) OR ("BUILDINGS_TYPE" = 200 AND "MATERIALS" = 10))</code>; a description with several codes becomes <code>IN (...)</code>.</p>
+<h3 id="how-the-subtype-case-is-made-exact">How the subtype case is made exact<a class="anchor-link" href="#how-the-subtype-case-is-made-exact" aria-label="Link to this section">#</a></h3>
+<ul>
+<li>One part per group of subtypes in which the value means the same; the <strong>last part</strong> covers rows of any other subtype or with no subtype, where ArcGIS uses the field's <strong>default domain</strong>. Subtypes whose meaning equals the default's are merged into that last part, so the result stays short.</li>
+<li>The subtype field is written in its form on the <strong>new</strong> database: names when it is ticked (<em>Codes -&gt; descriptions</em>), codes otherwise.</li>
+<li><strong>NULLs</strong> give the same result as before: a row with NULL <code>MATERIALS</code> is not matched by <code>= 10</code> nor by <code>&lt;&gt; 10</code>, exactly as before. Under an outer <code>NOT</code>, each part also gets <code>"BUILDINGS_TYPE" IS NOT NULL</code>, so rows without a subtype are never miscounted.</li>
+<li><em>Descriptions -&gt; codes</em>, <code>&lt;&gt;</code> / <code>NOT IN</code>: in a subtype where the description has no code, every row with a value is kept (<code>... AND "MATERIALS" IS NOT NULL</code>); with <code>=</code> / <code>IN</code> that subtype simply drops out.</li>
+<li><strong>Codes without a description</strong> (no domain in that subtype, or not in it) stay the code: a number in QGIS expressions (<code>9</code>), text in SQL (<code>'9'</code> - the column holds text on a description database, and Oracle / PostgreSQL refuse comparing text with a number).</li>
+<li>Field names keep their case and quoting (<code>t."materials"</code> gives <code>t."buildings_type"</code>).</li>
+</ul>
+<h3 id="not-changed---reported-by-check-fix-by-hand-after-change">Not changed - reported by Check, fix by hand after Change<a class="anchor-link" href="#not-changed---reported-by-check-fix-by-hand-after-change" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><code>&gt;</code>, <code>&lt;</code>, <code>&gt;=</code>, <code>&lt;=</code>, <code>BETWEEN</code>, <code>LIKE</code> / <code>ILIKE</code> on a ticked field: descriptions are not in code order (nor codes in description order). Use <code>IN (...)</code> instead.</li>
+<li><code>CASE "F" WHEN 10 THEN ...</code> (the short CASE): write <code>CASE WHEN "F" = 10 THEN ...</code>.</li>
+<li>A ticked field compared with another field, a variable or a function result (<code>"F" = "G"</code>, <code>"F" = @x</code>).</li>
+<li><em>Descriptions -&gt; codes</em>: a description that is not in the domain (typo, other spelling) - <code>no code has this value</code>.</li>
+<li>A comparison whose meaning depends on the subtype, in a layer without the subtype column (a query layer that does not select it).</li>
+<li>Graduated styles on a ticked field.</li>
+</ul>
+<p><strong>Left as they are without a report</strong> - look at them yourself: a ticked field used in a calculation (<code>"F" + 1 = 11</code>); map tips, actions and diagrams; print layouts, atlas filters and anything else outside the layer. (A ticked field only shown - a label <code>"F"</code> or <code>'Type: ' || "F"</code> - needs no change: it simply shows the description.)</p>
+<h3 id="good-to-know">Good to know<a class="anchor-link" href="#good-to-know" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Nothing ticked: nothing happens.</strong> Check then reads no domain XML for ST Geometry layers, and a plain move is exactly as before - also where <code>SDE.GDB_ITEMS</code> is not readable. With ticked fields that cannot be read there, the layer is a WARNING with the reason (<code>domains not read: ...</code>).</li>
+<li><strong>Safe to run twice</strong>: values already in the new form are left as they are and not counted.</li>
+<li><strong>Exact spelling</strong>: the database must store the descriptions exactly as in the geodatabase XML (spaces, case, accents). Compare a few values with the <em>Scheme</em> tab.</li>
+<li><strong>Edit...</strong>: a filter or SQL you typed in <em>Edit...</em> is final and not rewritten again; the layer's style still is.</li>
+<li><strong>Order of the work</strong>: owners and SQL translation (Oracle &lt;-&gt; PostgreSQL) come first, the domain values are rewritten in the translated SQL.</li>
+<li><strong>Undo</strong> keeps the previous style until QGIS closes; after saving the project, keep a copy of the old project file if you may need to go back.</li>
+<li>Rule-based styles made from a categorized one keep the categories' symbols and labels; their filters are longer, but QGIS evaluates them per feature as before.</li>
+</ul>
+      </article>
+
+      <footer class="doc-footer">
+        ST Geometry Provider for QGIS (Version 2.1) · Offline Technical Reference
+      </footer>
+    </div>
+  </main>
+</div>
+
+<button type="button" class="back-to-top" id="backToTop" title="Back to top" aria-label="Back to top">↑</button>
+
+<script>
+  // Theme persistence (safe for file:// offline viewing)
+  (function initTheme() {
+    let saved = 'light';
+    try { saved = localStorage.getItem('st_doc_theme') || 'light'; } catch (e) {}
+    applyTheme(saved);
+  })();
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const icon = document.getElementById('themeIcon');
+    const label = document.getElementById('themeLabel');
+    if (theme === 'dark') {
+      icon.textContent = '☀️';
+      label.textContent = 'Light';
+    } else {
+      icon.textContent = '🌙';
+      label.textContent = 'Dark';
+    }
+    try { localStorage.setItem('st_doc_theme', theme); } catch (e) {}
+  }
+
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  // Mobile sidebar drawer
+  const sidebar = document.getElementById('sidebar');
+  const backdrop = document.getElementById('backdrop');
+  const menuToggle = document.getElementById('menuToggle');
+
+  function toggleSidebar(forceClose) {
+    const open = forceClose ? false : !sidebar.classList.contains('open');
+    sidebar.classList.toggle('open', open);
+    backdrop.classList.toggle('open', open);
+  }
+
+  menuToggle.addEventListener('click', () => toggleSidebar());
+  backdrop.addEventListener('click', () => toggleSidebar(true));
+  document.querySelectorAll('#tocNav a').forEach(a => {
+    a.addEventListener('click', () => {
+      if (window.innerWidth <= 960) toggleSidebar(true);
+    });
+  });
+
+  // Scroll spy & reading progress
+  const headings = Array.from(document.querySelectorAll('#docBody h2[id], #docBody h3[id]'));
+  const tocLinks = Array.from(document.querySelectorAll('#tocNav a'));
+  const tocMap = new Map();
+  tocLinks.forEach(link => {
+    const href = link.getAttribute('href');
+    if (href && href.startsWith('#')) tocMap.set(href.slice(1), link);
+  });
+
+  const progressBar = document.getElementById('readProgress');
+  const backToTop = document.getElementById('backToTop');
+
+  function onScroll() {
+    const scrollTop = window.scrollY;
+    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    const pct = docHeight > 0 ? Math.min(100, Math.max(0, (scrollTop / docHeight) * 100)) : 0;
+    progressBar.style.width = pct + '%';
+    backToTop.style.display = scrollTop > 400 ? 'flex' : 'none';
+
+    let currentId = headings.length ? headings[0].id : '';
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top <= 110) {
+        currentId = headings[i].id;
+      } else {
+        break;
+      }
+    }
+
+    tocLinks.forEach(l => l.classList.remove('active'));
+    const activeLink = tocMap.get(currentId);
+    if (activeLink) {
+      activeLink.classList.add('active');
+    }
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  backToTop.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // Copy code button
+  function copyCode(btn) {
+    const pre = btn.closest('.code-block').querySelector('pre');
+    const text = pre.innerText;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showCopied(btn));
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showCopied(btn);
+    }
+  }
+
+  function showCopied(btn) {
+    const orig = btn.textContent;
+    btn.textContent = 'Copied!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.classList.remove('copied');
+    }, 1600);
+  }
+
+  // Persist checklist state in §25
+  const checkboxes = document.querySelectorAll('.task-cb');
+  checkboxes.forEach((cb, idx) => {
+    const key = 'st_doc_cb_' + idx;
+    try {
+      if (localStorage.getItem(key) === '1') cb.checked = true;
+    } catch (e) {}
+    cb.addEventListener('change', () => {
+      try { localStorage.setItem(key, cb.checked ? '1' : '0'); } catch (e) {}
+    });
+  });
+
+  // Instant text search & highlight
+  const searchInput = document.getElementById('searchInput');
+  const searchClear = document.getElementById('searchClear');
+  const searchStatus = document.getElementById('searchStatus');
+  const searchCount = document.getElementById('searchCount');
+  const docBody = document.getElementById('docBody');
+  const originalBodyHTML = docBody.innerHTML;
+
+  function clearSearch() {
+    searchInput.value = '';
+    searchClear.style.display = 'none';
+    searchStatus.style.display = 'none';
+    docBody.innerHTML = originalBodyHTML;
+    // Re-bind checkbox listeners after restoring HTML
+    document.querySelectorAll('.task-cb').forEach((cb, idx) => {
+      const key = 'st_doc_cb_' + idx;
+      try { if (localStorage.getItem(key) === '1') cb.checked = true; } catch (e) {}
+      cb.addEventListener('change', () => {
+        try { localStorage.setItem(key, cb.checked ? '1' : '0'); } catch (e) {}
+      });
+    });
+  }
+
+  searchClear.addEventListener('click', clearSearch);
+
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = searchInput.value.trim();
+    searchClear.style.display = q ? 'block' : 'none';
+    searchTimer = setTimeout(() => runSearch(q), 180);
+  });
+
+  function runSearch(query) {
+    docBody.innerHTML = originalBodyHTML;
+    if (!query || query.length < 2) {
+      searchStatus.style.display = 'none';
+      return;
+    }
+
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp('(' + escaped + ')', 'gi');
+    let count = 0;
+
+    const walker = document.createTreeWalker(docBody, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        if (!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent || ['SCRIPT', 'STYLE', 'BUTTON'].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+
+    nodes.forEach(node => {
+      if (regex.test(node.nodeValue)) {
+        const span = document.createElement('span');
+        span.innerHTML = node.nodeValue.replace(regex, (m) => {
+          count++;
+          return '<mark class="search-hl">' + m + '</mark>';
+        });
+        node.parentNode.replaceChild(span, node);
+      }
+    });
+
+    searchStatus.style.display = 'flex';
+    searchCount.textContent = count + (count === 1 ? ' match found' : ' matches found') + ' for "' + query + '"';
+    const first = docBody.querySelector('mark.search-hl');
+    if (first) {
+      first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+</script>
+</body>
+</html>

@@ -315,10 +315,6 @@ class AddLayerDialog(QDialog):
         self.tabs.addTab(self._layers_tab(), "Layers")
         self.tabs.addTab(self._general_tab(), "General settings")
         self.tabs.addTab(self._source_tab(), "Change source")
-        self.btn_help = QPushButton("Help")
-        self.btn_help.setToolTip("Open the user guide (help/index.html in the plugin folder).")
-        self.btn_help.clicked.connect(self._open_help)
-        self.tabs.setCornerWidget(self.btn_help)
         self.tabs.addTab(self._scheme_tab(), "Scheme")
 
         self.status = QLabel("")
@@ -451,6 +447,10 @@ class AddLayerDialog(QDialog):
         btns.addStretch(1)
         btns.addWidget(self.btn_query)
         btns.addWidget(self.btn_add)
+        self.btn_help = QPushButton("Help")
+        self.btn_help.setToolTip("Open the user guide (help/index.html in the plugin folder).")
+        self.btn_help.clicked.connect(self._open_help)
+        btns.addWidget(self.btn_help)
         lay.addLayout(btns)
 
         self.btn_list.clicked.connect(self.list_tables)

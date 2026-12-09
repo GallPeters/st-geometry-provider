@@ -1,0 +1,2456 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ST Geometry Provider for QGIS: מה התוסף עושה ואיך הוא עובד</title>
+<style>
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --surface-hover: #e2e8f0;
+    --border: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --text-secondary: #334155;
+    --text-muted: #64748b;
+    --primary: #0f766e;
+    --primary-hover: #115e59;
+    --primary-soft: #f0fdfa;
+    --primary-border: #99f6e4;
+    --accent: #0284c7;
+    --code-bg: #0f172a;
+    --code-header: #1e293b;
+    --code-text: #f8fafc;
+    --inline-code-bg: #f1f5f9;
+    --inline-code-text: #0f766e;
+    --blockquote-bg: #fffbeb;
+    --blockquote-border: #f59e0b;
+    --blockquote-text: #78350f;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+    --shadow-md: 0 4px 12px rgba(15, 23, 42, 0.07);
+    --sidebar-w: 310px;
+    --header-h: 60px;
+    --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  }
+
+  [data-theme="dark"] {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-subtle: #1e293b;
+    --surface-hover: #334155;
+    --border: #1e293b;
+    --border-strong: #334155;
+    --text: #f1f5f9;
+    --text-secondary: #cbd5e1;
+    --text-muted: #94a3b8;
+    --primary: #2dd4bf;
+    --primary-hover: #5eead4;
+    --primary-soft: rgba(45, 212, 191, 0.1);
+    --primary-border: rgba(45, 212, 191, 0.3);
+    --accent: #38bdf8;
+    --code-bg: #020617;
+    --code-header: #0f172a;
+    --code-text: #e2e8f0;
+    --inline-code-bg: #1e293b;
+    --inline-code-text: #5eead4;
+    --blockquote-bg: rgba(245, 158, 11, 0.1);
+    --blockquote-border: #f59e0b;
+    --blockquote-text: #fde68a;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.4);
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: calc(var(--header-h) + 20px);
+    direction: rtl;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.72;
+    font-size: 16px;
+    text-align: right;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Navigation Bar */
+  .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: var(--header-h);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 20px;
+    z-index: 100;
+    box-shadow: var(--shadow-sm);
+    gap: 12px;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .menu-toggle {
+    display: none;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    font-size: 16px;
+    line-height: 1;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--text);
+    text-decoration: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: linear-gradient(135deg, #0f766e, #0284c7);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 800;
+    flex-shrink: 0;
+  }
+
+  .topbar-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .search-input {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 32px 6px 28px;
+    font-size: 13.5px;
+    width: 240px;
+    outline: none;
+    text-align: right;
+    transition: border-color 0.15s, width 0.2s, background 0.15s;
+  }
+
+  .search-input:focus {
+    border-color: var(--primary);
+    background: var(--surface);
+    width: 290px;
+  }
+
+  .search-icon {
+    position: absolute;
+    right: 10px;
+    color: var(--text-muted);
+    font-size: 13px;
+    pointer-events: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    left: 8px;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 14px;
+    display: none;
+    padding: 2px 4px;
+  }
+
+  .btn-icon {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 6px 11px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.15s, border-color 0.15s;
+    white-space: nowrap;
+  }
+
+  .btn-icon:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+
+  /* Progress bar (RTL: grows from right to left) */
+  .read-progress {
+    position: fixed;
+    top: var(--header-h);
+    right: 0;
+    height: 3px;
+    background: linear-gradient(270deg, var(--primary), var(--accent));
+    width: 0%;
+    z-index: 101;
+    transition: width 0.08s linear;
+  }
+
+  /* Layout */
+  .layout {
+    display: flex;
+    padding-top: var(--header-h);
+    min-height: 100vh;
+  }
+
+  /* Sidebar TOC (pinned on the right for RTL) */
+  .sidebar {
+    position: fixed;
+    top: var(--header-h);
+    right: 0;
+    bottom: 0;
+    width: var(--sidebar-w);
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 18px 14px 40px;
+    z-index: 90;
+    transition: transform 0.25s ease;
+  }
+
+  .sidebar-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    padding: 0 10px 8px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .toc > ul > li {
+    margin-bottom: 2px;
+  }
+
+  .toc ul ul {
+    padding-right: 14px;
+    margin-top: 2px;
+    margin-bottom: 4px;
+    border-right: 1px solid var(--border);
+    margin-right: 10px;
+  }
+
+  .toc a {
+    display: block;
+    padding: 5px 10px;
+    font-size: 13px;
+    line-height: 1.42;
+    color: var(--text-secondary);
+    text-decoration: none;
+    border-radius: 6px;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .toc > ul > li > a {
+    font-weight: 500;
+  }
+
+  .toc ul ul a {
+    font-size: 12.2px;
+    color: var(--text-muted);
+    padding: 4px 8px;
+  }
+
+  .toc a:hover {
+    background: var(--surface-subtle);
+    color: var(--text);
+  }
+
+  .toc a.active {
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  /* Main Content (offset from right sidebar) */
+  .main {
+    margin-right: var(--sidebar-w);
+    flex: 1;
+    min-width: 0;
+    padding: 32px 36px 80px;
+  }
+
+  .container {
+    max-width: 900px;
+    margin: 0 auto;
+  }
+
+  /* Hero Header */
+  .hero {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 32px 36px;
+    margin-bottom: 24px;
+    box-shadow: var(--shadow-md);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .hero::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(270deg, #0f766e, #0284c7, #6366f1);
+  }
+
+  .hero h1 {
+    margin: 0 0 14px;
+    font-size: 28px;
+    line-height: 1.3;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+
+  .meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .meta-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 600;
+    background: var(--primary-soft);
+    color: var(--primary);
+    border: 1px solid var(--primary-border);
+  }
+
+  /* Quick Nav Card */
+  .quick-nav-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-right: 4px solid var(--primary);
+    border-radius: 12px;
+    padding: 16px 20px;
+    margin-bottom: 30px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .quick-nav-label {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary);
+    margin-bottom: 6px;
+  }
+
+  .quick-nav-links {
+    font-size: 14.2px;
+    color: var(--text-secondary);
+    line-height: 1.8;
+  }
+
+  .quick-nav-links a {
+    color: var(--primary);
+    font-weight: 600;
+    text-decoration: none;
+    border-bottom: 1px dashed var(--primary-border);
+  }
+
+  .quick-nav-links a:hover {
+    border-bottom-style: solid;
+  }
+
+  /* Document Body Typography */
+  .doc-body {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 36px 42px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .doc-body h2 {
+    font-size: 22px;
+    font-weight: 750;
+    color: var(--text);
+    margin: 44px 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .doc-body h2:first-child {
+    margin-top: 0;
+  }
+
+  .doc-body h3 {
+    font-size: 17.5px;
+    font-weight: 700;
+    color: var(--text);
+    margin: 28px 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .anchor-link {
+    opacity: 0;
+    color: var(--text-muted);
+    text-decoration: none;
+    font-weight: 400;
+    font-size: 0.85em;
+    transition: opacity 0.15s, color 0.15s;
+  }
+
+  h2:hover .anchor-link,
+  h3:hover .anchor-link {
+    opacity: 1;
+  }
+
+  .anchor-link:hover {
+    color: var(--primary);
+  }
+
+  .doc-body p {
+    margin: 0 0 15px;
+    color: var(--text-secondary);
+  }
+
+  .doc-body strong {
+    color: var(--text);
+    font-weight: 650;
+  }
+
+  .doc-body a {
+    color: var(--primary);
+    text-decoration: none;
+    font-weight: 500;
+  }
+
+  .doc-body a:hover {
+    text-decoration: underline;
+  }
+
+  .doc-body hr {
+    border: 0;
+    border-top: 1px solid var(--border);
+    margin: 36px 0;
+  }
+
+  /* Lists (RTL padding-right) */
+  .doc-body ul,
+  .doc-body ol {
+    margin: 0 0 18px;
+    padding-right: 24px;
+    padding-left: 0;
+    color: var(--text-secondary);
+  }
+
+  .doc-body li {
+    margin-bottom: 8px;
+  }
+
+  .doc-body li > ul,
+  .doc-body li > ol {
+    margin-top: 6px;
+    margin-bottom: 6px;
+  }
+
+  /* Interactive Checklists */
+  .task-item {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 9px;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .task-cb {
+    margin-top: 5px;
+    width: 16px;
+    height: 16px;
+    accent-color: var(--primary);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .task-cb:checked + span {
+    text-decoration: line-through;
+    color: var(--text-muted);
+  }
+
+  /* Inline Code (LTR isolated) */
+  .doc-body :not(pre) > code {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    direction: ltr;
+    unicode-bidi: isolate;
+    display: inline-block;
+    background: var(--inline-code-bg);
+    color: var(--inline-code-text);
+    padding: 1px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    word-break: break-word;
+  }
+
+  /* Code Blocks & Diagrams (Always LTR) */
+  .code-block {
+    margin: 18px 0 22px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: var(--code-bg);
+    box-shadow: var(--shadow-sm);
+    direction: ltr;
+    text-align: left;
+  }
+
+  .code-header {
+    background: var(--code-header);
+    padding: 7px 14px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  .code-lang {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: #94a3b8;
+  }
+
+  .copy-btn {
+    font-family: var(--font-sans);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #e2e8f0;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 3px 10px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 0.15s;
+  }
+
+  .copy-btn:hover {
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .copy-btn.copied {
+    background: #0f766e;
+    border-color: #14b8a6;
+    color: #ffffff;
+  }
+
+  .code-block pre {
+    margin: 0;
+    padding: 15px 18px;
+    overflow-x: auto;
+    font-family: var(--font-mono);
+    font-size: 13.2px;
+    line-height: 1.55;
+    color: var(--code-text);
+    direction: ltr;
+    text-align: left;
+  }
+
+  .code-block code {
+    font-family: inherit;
+    background: none;
+    border: none;
+    padding: 0;
+    color: inherit;
+  }
+
+  /* Tables (RTL aligned) */
+  .table-wrap {
+    margin: 18px 0 24px;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: var(--shadow-sm);
+  }
+
+  .doc-body table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14.2px;
+    text-align: right;
+  }
+
+  .doc-body thead {
+    background: var(--surface-subtle);
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  .doc-body th {
+    padding: 11px 14px;
+    font-weight: 700;
+    color: var(--text);
+    white-space: nowrap;
+    text-align: right;
+  }
+
+  .doc-body td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-secondary);
+    vertical-align: top;
+    text-align: right;
+  }
+
+  .doc-body tbody tr:last-child td {
+    border-bottom: none;
+  }
+
+  .doc-body tbody tr:nth-child(even) {
+    background: rgba(148, 163, 184, 0.04);
+  }
+
+  .doc-body tbody tr:hover {
+    background: var(--primary-soft);
+  }
+
+  /* Blockquotes / Notes (RTL right border) */
+  .doc-body blockquote {
+    margin: 20px 0;
+    padding: 14px 18px;
+    background: var(--blockquote-bg);
+    border-right: 4px solid var(--blockquote-border);
+    border-left: none;
+    border-radius: 10px 0 0 10px;
+    color: var(--blockquote-text);
+  }
+
+  .doc-body blockquote p {
+    margin: 0;
+    color: inherit;
+  }
+
+  .doc-body blockquote strong {
+    color: inherit;
+  }
+
+  /* Search Match Highlight */
+  mark.search-hl {
+    background: #fde047;
+    color: #0f172a;
+    padding: 0 2px;
+    border-radius: 3px;
+  }
+
+  .search-status {
+    display: none;
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-border);
+    color: var(--primary);
+    padding: 10px 16px;
+    border-radius: 10px;
+    margin-bottom: 18px;
+    font-size: 14px;
+    font-weight: 500;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* Back to top button (bottom-left in RTL so it doesn't overlap right sidebar) */
+  .back-to-top {
+    position: fixed;
+    bottom: 24px;
+    left: 24px;
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    background: var(--primary);
+    color: #fff;
+    border: none;
+    box-shadow: var(--shadow-md);
+    cursor: pointer;
+    font-size: 18px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    z-index: 95;
+    transition: transform 0.15s, background 0.15s;
+  }
+
+  .back-to-top:hover {
+    background: var(--primary-hover);
+    transform: translateY(-2px);
+  }
+
+  /* Footer */
+  .doc-footer {
+    margin-top: 28px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-muted);
+  }
+
+  /* Mobile Backdrop */
+  .backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(15, 23, 42, 0.45);
+    z-index: 85;
+  }
+
+  /* Responsive */
+  @media (max-width: 960px) {
+    .menu-toggle {
+      display: inline-flex;
+    }
+    .sidebar {
+      transform: translateX(100%);
+    }
+    .sidebar.open {
+      transform: translateX(0);
+    }
+    .backdrop.open {
+      display: block;
+    }
+    .main {
+      margin-right: 0;
+      padding: 20px 16px 60px;
+    }
+    .doc-body {
+      padding: 24px 20px;
+    }
+    .hero {
+      padding: 24px 20px;
+    }
+    .hero h1 {
+      font-size: 22px;
+    }
+    .search-input {
+      width: 150px;
+    }
+    .search-input:focus {
+      width: 190px;
+    }
+  }
+
+  /* Print Styles */
+  @media print {
+    .topbar, .sidebar, .back-to-top, .copy-btn, .read-progress {
+      display: none !important;
+    }
+    .main {
+      margin-right: 0 !important;
+      padding: 0 !important;
+    }
+    .doc-body, .hero {
+      box-shadow: none !important;
+      border: none !important;
+      padding: 0 !important;
+    }
+    body {
+      background: #fff !important;
+      color: #000 !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="read-progress" id="readProgress"></div>
+
+<header class="topbar">
+  <div class="topbar-left">
+    <button type="button" class="menu-toggle" id="menuToggle" aria-label="תוכן עניינים">☰</button>
+    <a href="#" class="brand">
+      <span class="brand-icon">ST</span>
+      <span>ST Geometry Provider for QGIS</span>
+    </a>
+  </div>
+  <div class="topbar-controls">
+    <div class="search-box">
+      <span class="search-icon">🔍</span>
+      <input type="text" class="search-input" id="searchInput" placeholder="חיפוש והדגשת טקסט במסמך..." aria-label="חיפוש במסמך">
+      <button type="button" class="search-clear" id="searchClear" aria-label="נקה חיפוש">✕</button>
+    </div>
+    <button type="button" class="btn-icon" id="themeToggle" title="החלף מצב תצוגה בהיר/כהה">
+      <span id="themeIcon">🌙</span>
+      <span id="themeLabel">כהה</span>
+    </button>
+    <button type="button" class="btn-icon" onclick="window.print()" title="הדפסה או שמירה כ-PDF">
+      <span>🖨️</span>
+      <span>הדפסה</span>
+    </button>
+  </div>
+</header>
+
+<div class="backdrop" id="backdrop"></div>
+
+<div class="layout">
+  <aside class="sidebar" id="sidebar" aria-label="תוכן עניינים">
+    <div class="sidebar-title">
+      <span>תוכן עניינים</span>
+      <span>גרסה 2.1</span>
+    </div>
+    <nav class="toc" id="tocNav">
+      <div class="toc">
+<ul>
+<li><a href="#quick-start">התחלה מהירה: מפתיחת QGIS ועד לפרויקט עובד</a></li>
+<li><a href="#1-in-one-paragraph">1. בפסקה אחת</a></li>
+<li><a href="#2-sdo-comparison">2. האם התוסף ממיר ST_GEOMETRY ל-SDO_GEOMETRY?</a></li>
+<li><a href="#3-storage-background">3. כיצד ST_GEOMETRY מאוחסן (רקע טכני)</a></li>
+<li><a href="#4-step-by-step">4. מה קורה שלב אחר שלב</a><ul>
+<li><a href="#4-1-adding-a-layer">4.1 הוספת שכבה (מתבצע פעם אחת לכל שכבה)</a></li>
+<li><a href="#4-2-drawing-the-map">4.2 ציור המפה</a></li>
+<li><a href="#4-3-attribute-table-identify">4.3 טבלת מאפיינים, זיהוי (Identify) ובחירה</a></li>
+</ul>
+</li>
+<li><a href="#5-polygons">5. פוליגונים: טבעות, חורים וריבוי חלקים (Multipart)</a><ul>
+<li><a href="#5-1-what-esri-stores">5.1 מה Esri מאחסנת</a></li>
+<li><a href="#5-2-ogc-model">5.2 מה מחזירה הפונקציה sde.st_asbinary (מודל OGC)</a></li>
+<li><a href="#5-3-plugin-handling">5.3 כיצד התוסף מטפל בהם</a></li>
+<li><a href="#5-4-lines-and-points">5.4 קווים ונקודות</a></li>
+</ul>
+</li>
+<li><a href="#6-other-geometry-details">6. פרטים גיאומטריים נוספים</a></li>
+<li><a href="#7-filters-and-expressions">7. מסננים וביטויים (Filters &amp; Expressions)</a><ul>
+<li><a href="#expression-variables">משתני ביטויים ופונקציות גיאומטריה</a></li>
+</ul>
+</li>
+<li><a href="#8-performance-design">8. ארכיטקטורת ביצועים (כל מה שהופך את התוסף למהיר)</a></li>
+<li><a href="#9-drivers-and-connections">9. דרייברים וחיבורים</a></li>
+<li><a href="#10-versioned-data">10. נתונים מנוהלי גרסאות (Versioned Data)</a><ul>
+<li><a href="#hybrid-read">מהיר ומדויק: הקריאה ההיברידית (Hybrid Read)</a></li>
+</ul>
+</li>
+<li><a href="#11-limitations">11. מגבלות ושיקולים</a><ul>
+<li><a href="#what-it-does-not-do">מה התוסף אינו עושה</a></li>
+<li><a href="#data-and-keys">נתונים ומפתחות</a></li>
+<li><a href="#query-layers">שכבות שאילתה (Query layers)</a></li>
+<li><a href="#change-source">החלפת מקור נתונים (Change source)</a></li>
+<li><a href="#performance-and-db">ביצועים ומסד הנתונים</a></li>
+</ul>
+</li>
+<li><a href="#12-troubleshooting">12. פתרון תקלות</a><ul>
+<li><a href="#layer-source-format">פורמט מקור השכבה (מתקדם)</a></li>
+</ul>
+</li>
+<li><a href="#13-spatial-plan-and-connections">13. תוכנית מרחבית לכל תצוגה וחיבורים עצמאיים</a><ul>
+<li><a href="#index-or-scan">אינדקס או סריקה מלאה — נבחר מחדש בכל קריאת מפה</a></li>
+<li><a href="#standalone-connections">חיבורים עצמאיים: connections.json</a></li>
+<li><a href="#timing-log">לוג תזמון (Timing log)</a></li>
+</ul>
+</li>
+<li><a href="#14-local-decoder">14. מפענח מקומי עבור שדה ה-POINTS של Esri</a><ul>
+<li><a href="#points-format">הפורמט (פוענח בהנדסה לאחור מדוגמאות סינתטיות, ללא נתונים אמיתיים)</a></li>
+<li><a href="#decoder-safety">בטיחות: המפענח לעולם אינו מנחש בשקט</a></li>
+<li><a href="#decoder-settings">הגדרות</a></li>
+<li><a href="#decoder-refinements">שיפורים נוספים</a></li>
+</ul>
+</li>
+<li><a href="#15-provider-simplification">15. פישוט בצד הספק (תצוגה מקדימה מהירה) בתוך השכבה החיה היחידה</a></li>
+<li><a href="#16-shapes-supported">16. צורות נתמכות (נבדקו ב-QGIS 4.2.3)</a></li>
+<li><a href="#17-arcs">17. קשתות (Arcs)</a></li>
+<li><a href="#18-profiled-optimisation">18. אופטימיזציית ביצועים מבוססת פרופיל (QGIS 4.2.3)</a></li>
+<li><a href="#19-polygons-as-lines-or-points">19. טעינת פוליגונים כקווים או כנקודות</a></li>
+<li><a href="#20-dialog-and-defaults">20. הדיאלוג (1.7) וברירות המחדל</a></li>
+<li><a href="#21-tuning">21. כוונון ביצועים במסד הנתונים שלכם</a></li>
+<li><a href="#22-domain-and-subtype-descriptions">22. תיאורי Domain ו-Subtype</a><ul>
+<li><a href="#22-a-description-fields">א': שדות תיאור (שמירת הערכים הגולמיים)</a></li>
+<li><a href="#22-b-value-map-widgets">ב': רכיבי Value Map (הצגת תיאורים במקום קודים)</a></li>
+</ul>
+</li>
+<li><a href="#23-run-tests">23. הרצת בדיקות — Run tests (בדיקה עצמית על מסד הנתונים שלכם)</a></li>
+<li><a href="#24-edge-cases">24. מקרי קצה</a></li>
+<li><a href="#25-checklist">25. רשימת בדיקות בפרויקט שלכם</a></li>
+<li><a href="#26-domain-values">26. ערכי Domain: קודים ↔ תיאורים בין מסדי נתונים</a><ul>
+<li><a href="#26-when-needed">מתי נדרש להשתמש בכלי</a></li>
+<li><a href="#26-step-by-step">שלב אחר שלב</a></li>
+<li><a href="#26-what-is-rewritten">מה משוכתב</a></li>
+<li><a href="#26-examples">דוגמאות</a></li>
+<li><a href="#26-subtype-exactness">כיצד הטיפול ב-Subtypes נשמר מדויק</a></li>
+<li><a href="#26-not-changed">ביטויים שאינם משתנים — מדווחים ב-Check לתיקון ידני לאחר Change</a></li>
+<li><a href="#26-good-to-know">כדאי לדעת</a></li>
+</ul>
+</li>
+</ul>
+</div>
+
+    </nav>
+  </aside>
+
+  <main class="main">
+    <div class="container">
+      <section class="hero">
+        <h1>ST Geometry Provider for QGIS: מה התוסף עושה ואיך הוא עובד</h1>
+        <div class="meta-row"><span class="meta-badge">גרסה 2.1</span><span class="meta-badge">קריאה בלבד (read-only)</span><span class="meta-badge">QGIS 3.34 עד 4.x</span><span class="meta-badge">Oracle עם Esri SDE.ST_GEOMETRY</span></div>
+      </section>
+
+      <div class="quick-nav-card"><div class="quick-nav-label">ניווט מהיר — לאן לגשת</div><div class="quick-nav-links">שימוש ראשון ← <a href="#quick-start">התחלה מהירה</a> · מה התוסף לא עושה ← <a href="#11-limitations">§11 מגבלות ושיקולים</a> · מקרי קצה ← <a href="#24-edge-cases">§24 מקרי קצה</a> · לפני שמסתמכים על פרויקט ← <a href="#25-checklist">§25 רשימת בדיקות בפרויקט</a> · תקלות ← <a href="#12-troubleshooting">§12 פתרון תקלות</a> · המרת קודים ותיאורים של Domains בין מסדי נתונים ← <a href="#26-domain-values">§26 ערכי Domain</a>.</div></div>
+
+      <div class="search-status" id="searchStatus">
+        <span id="searchCount">נמצאו 0 התאמות</span>
+        <button type="button" class="btn-icon" onclick="clearSearch()">נקה הדגשה</button>
+      </div>
+
+      <article class="doc-body" id="docBody">
+        <h2 id="quick-start">התחלה מהירה: מפתיחת QGIS ועד לפרויקט עובד<a class="anchor-link" href="#quick-start" aria-label="קישור לסעיף זה">#</a></h2>
+<p><strong>התקנה (חד-פעמית).</strong> <em>Plugins → Manage and Install Plugins → Install from ZIP</em> ← בחרו את הקובץ <code dir="ltr">st_geometry_provider-2.0.zip</code>. הפעילו מחדש את QGIS לאחר עדכון; אם גרסה ישנה עדיין פעילה, QGIS יציג הודעה על כך.</p>
+<p><strong>חיבור (חד-פעמי).</strong> באחת משתי הדרכים הבאות:
+- חיבור Oracle קיים ב-QGIS (<em>Browser → Oracle → New Connection</em>), או
+- קובץ <code dir="ltr">st_geometry_connections.json</code> בתיקיית הפרופיל של QGIS (§13). קובץ זה נשמר גם לאחר התקנה מחדש של התוסף, ורשימת ה-<code dir="ltr">schemas</code> שבו שומרת על רשימת טבלאות קצרה וממוקדת.</p>
+<p>השאירו את שדה הסיסמה ריק אם ברצונכם להתבקש להזין אותה פעם אחת בכל הפעלה (session) של QGIS.</p>
+<p><strong>פתיחת חלון התוסף.</strong> היכנסו ל-<em>Database → ST Geometry Provider → Add ST_Geometry Layer(s)...</em>. אפשרות זו מופיעה גם בתפריט <em>Layer</em> ובסרגל הכלים (toolbar). החלון נפתח עם החיבור שבו השתמשתם בפעם האחרונה.</p>
+<p><strong>הוספת טבלאות (לשונית Layers).</strong>
+1. לחצו על <em>List tables</em> וחפשו טבלה לפי שם.
+2. סמנו או בחרו טבלאות, הגדירו <em>Force 2D</em> ו-<em>Polygons as</em> במידת הצורך, ולחצו על <em>Add selected</em>.
+3. טבלה שיש לה versioned view נקראת בגרסת DEFAULT, ושם השכבה מסתיים ב-<strong>EVW</strong> (§10). תיאורי Domain ו-Subtype מוצגים אוטומטית (§22).</p>
+<p><strong>הוספת שכבת שאילתה (לשונית Layers → Query layer).</strong> כתבו שאילתת Oracle SQL. החזרת מפתח הטבלה (<code dir="ltr">OBJECTID</code>) או עמודות קישור (join) מפעילה את המצב המהיר (fast mode); החזרת גיאומטריה מחושבת מפעילה את מצב הזיכרון (in-memory mode) (§20). הקשה על <code dir="ltr">Ctrl+Space</code> מציעה השלמה אוטומטית של טבלאות, עמודות, פונקציות <code dir="ltr">sde.</code> ורכיבי <code dir="ltr">SHAPE.</code>. לשינוי השאילתה מאוחר יותר, לחצו לחיצה ימנית על השכבה ובחרו <em>Edit query...</em>.</p>
+<p><strong>עבודה שוטפת עם השכבות.</strong>
+- עיצוב סגנון (Style), תוויות (Label), זיהוי ישויות (Identify), בחירה (Select), טבלת מאפיינים (Attribute table) וסינון (Filter).
+- <em>Layer filter</em> נכתב בתחביר Oracle SQL. בשכבת שאילתה (Query layer), ניתן להשתמש בו גם בעמודות שנוצרו בשאילתה עצמה (§20).
+- סגנונות מבוססי חוקים (Rule-based) ותכונות מוגדרות-נתונים (Data-defined) משתמשים בביטויי QGIS, כולל <code dir="ltr">@map_scale</code>, <code dir="ltr">$area</code> ו-<code dir="ltr">$length</code> (§7).</p>
+<p><strong>העברת פרויקט למסד נתונים אחר (לשונית Change source).</strong>
+1. בחרו את <em>Source DB</em> ו-<em>Source scheme</em> (השכבות המופיעות ברשימה) ואת <em>Target DB</em> ו-<em>Target scheme</em> (נקראים ממסד היעד).
+2. תקנו שמות טבלאות יעד הכוללות תחילית או סיומת בעמודת <em>Target table</em> (לחיצה כפולה), או ערכו SQL של שכבת שאילתה דרך <strong>Edit...</strong>. אם מסד היעד שומר תיאורי Domain במקום קודים (או להפך), בחרו את הכיוון ב-<em>Domain values</em> וסמנו את השדות הרלוונטיים (§26).
+3. לחצו על <strong>Check</strong>: עמודת <em>Result</em> מציגה את התוצאה המלאה לכל שכבה (לחיצה כפולה פותחת חלון פירוט). תקנו שורה ולחצו שוב על <strong>Check</strong>.
+4. לחצו על <strong>Apply</strong>, ולאחר מכן <strong>שמרו את הפרויקט</strong>. כפתור <strong>Undo</strong> מחזיר את השכבות למצבן הקודם.</p>
+<p>ראו §20 לפרטים נוספים.</p>
+<p><strong>בדיקת טבלה במסד הנתונים שלכם (לשונית General settings).</strong> בחרו טבלה בלשונית Layers ולחצו על <em>Run tests</em> (§23). כל שורת תוצאה קצרה ואינה מכילה שמות של טבלאות או שדות, כך שניתן להקליד אותה החוצה מרשת סגורה.</p>
+<p><strong>שמירת הפרויקט.</strong> כל שכבה שומרת את שם החיבור שלה בלבד — לעולם לא סיסמה. המפתח (key), סוג הגיאומטריה, מערכת הקואורדינטות (CRS), התיחום (extent) והגדרות המפענח (decoder) נשמרים גם הם, כך שפתיחה מחדש של הפרויקט אינה מריצה שאילתות זיהוי.</p>
+<hr />
+<h2 id="1-in-one-paragraph">1. בפסקה אחת<a class="anchor-link" href="#1-in-one-paragraph" aria-label="קישור לסעיף זה">#</a></h2>
+<p>התוסף מוסיף ל-QGIS <strong>ספק נתונים (data provider)</strong> חדש בשם <code dir="ltr">stgeometry</code>. הוא קורא טבלאות Oracle שעמודת הגיאומטריה שלהן היא מסוג <code dir="ltr">SDE.ST_GEOMETRY</code> של Esri, ומציג אותן כשכבות וקטוריות רגילות ב-QGIS. ניתן לצייר אותן, לפתוח טבלת מאפיינים, להשתמש בכלי Identify, לבחור, לסנן, להציג תוויות ולעצב סגנונות.</p>
+<p>התוסף <strong>אינו</strong> ממיר דבר ל-<code dir="ltr">SDO_GEOMETRY</code> של Oracle, ואינו כותב לעולם למסד הנתונים. עבור כל ישות (feature), הוא מבקש מ-Oracle את הגיאומטריה בפורמט התקני <strong>Well-Known Binary (WKB)</strong> של OGC, באמצעות קריאה לפונקציה של Esri עצמה: <code dir="ltr">sde.st_asbinary</code>. תוכנת QGIS קוראת WKB באופן טבעי (natively).</p>
+<hr />
+<h2 id="2-sdo-comparison">2. האם התוסף ממיר ST_GEOMETRY ל-SDO_GEOMETRY?<a class="anchor-link" href="#2-sdo-comparison" aria-label="קישור לסעיף זה">#</a></h2>
+<p><strong>לא.</strong> התהליך מערב שני פורמטים בלבד: הפורמט השמור של Esri ו-WKB.</p>
+<div class="code-block" dir="ltr" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-text"> Oracle                                                     QGIS (your PC)
+ ──────────────────────────────────────────────────────     ───────────────────────────────
+ table row
+   SHAPE  (SDE.ST_GEOMETRY object)
+     │
+     │  sde.st_asbinary(SHAPE)   ← Esri's own C library (st_shapelib),
+     │                             called by Oracle through &quot;extproc&quot;
+     ▼
+   OGC WKB bytes  ──── network, 1000 rows per round trip ──►  QgsGeometry.fromWkb()
+                                                              │
+                                                              ▼
+                                                   QGIS geometry (GEOS compatible)
+                                                   drawn / identified / selected
+</code></pre></div>
+<p>להלן ההבדלים בין שכבת שאילתה (query layer) ישנה לבין תוסף זה:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>היבט</th>
+<th>שכבת שאילתה ישנה</th>
+<th>תוסף זה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>המרה בצד השרת</td>
+<td><code dir="ltr">sde.st_astext</code> יוצרת טקסט WKT, ואז <code dir="ltr">SDO_UTIL.FROM_WKTGEOMETRY</code> (ב-Java בתוך Oracle) יוצרת <code dir="ltr">SDO_GEOMETRY</code></td>
+<td><code dir="ltr">sde.st_asbinary</code> יוצרת WKB (בינארי, ללא טקסט, ללא Java וללא SDO)</td>
+</tr>
+<tr>
+<td>תעבורת רשת</td>
+<td>אובייקט SDO, קריאת LOB נפרדת לכל שורה</td>
+<td>בייטים של WKB נשלפים ברצף (inline), 1,000 שורות בכל סבב רשת</td>
+</tr>
+<tr>
+<td>צד לקוח</td>
+<td>ספק ה-Oracle של QGIS מפענח SDO</td>
+<td>QGIS מפענח WKB ישירות</td>
+</tr>
+<tr>
+<td>ציר Z</td>
+<td>מאולץ ל-2D</td>
+<td>מושמט כברירת מחדל ("Force 2D"); ניתן לשמירה</td>
+</tr>
+<tr>
+<td>סינון לפי תיחום מפה (Extent)</td>
+<td>מעטפת (Envelope) של ה-SDO המומר</td>
+<td>אינדקס מרחבי ST (<code dir="ltr">sde.st_envintersects</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="3-storage-background">3. כיצד ST_GEOMETRY מאוחסן (רקע טכני)<a class="anchor-link" href="#3-storage-background" aria-label="קישור לסעיף זה">#</a></h2>
+<p><code dir="ltr">SDE.ST_GEOMETRY</code> הוא סוג אובייקט (Object Type) ב-Oracle בעל המאפיינים העיקריים הבאים:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מאפיין (Attribute)</th>
+<th>משמעות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="ltr">ENTITY</code></td>
+<td>סוג הצורה (point, line, polygon, multipart, קיום Z / M וכו')</td>
+</tr>
+<tr>
+<td><code dir="ltr">NUMPTS</code></td>
+<td>מספר הקודקודים (vertices)</td>
+</tr>
+<tr>
+<td><code dir="ltr">MINX, MINY, MAXX, MAXY</code> (+ <code dir="ltr">MINZ/MAXZ</code>, <code dir="ltr">MINM/MAXM</code>)</td>
+<td>תיחום מרחבי — Envelope (bounding box)</td>
+</tr>
+<tr>
+<td><code dir="ltr">AREA</code>, <code dir="ltr">LEN</code></td>
+<td>שטח ואורך מחושבים מראש</td>
+</tr>
+<tr>
+<td><code dir="ltr">SRID</code></td>
+<td>מזהה מערכת הייחוס המרחבית של Esri (<code dir="ltr">SDE.ST_SPATIAL_REFERENCES</code>)</td>
+</tr>
+<tr>
+<td><code dir="ltr">POINTS</code></td>
+<td>שדה BLOB המכיל את הקודקודים בפורמט הבינארי הדחוס של Esri: קואורדינטות שלמות על רשת הייחוס המרחבית (false origin + XY units), מקודדות כהפרשים (delta-encoded)</td>
+</tr>
+</tbody>
+</table></div>
+<p>פורמט ה-<code dir="ltr">POINTS</code> הוא פנימי של Esri ואינו מתועד רשמית. מסיבה זו, התוסף מאפשר לפונקציה <code dir="ltr">sde.st_asbinary</code> של Esri לפענח אותו (או מאמת מולה את המפענח המקומי), מה שמבטיח קבלת גיאומטריה זהה לחלוטין לזו ש-ArcGIS רואה.</p>
+<p>אינדקס מרחבי על עמודת <code dir="ltr">ST_GEOMETRY</code> הוא <strong>אינדקס רשת (grid index)</strong>: טבלת צד בשם <code dir="ltr">S&lt;layer_id&gt;_IDX$</code> הממפה תאי רשת לשורות. הפונקציה <code dir="ltr">sde.st_envintersects</code> משתמשת בו.</p>
+<hr />
+<h2 id="4-step-by-step">4. מה קורה שלב אחר שלב<a class="anchor-link" href="#4-step-by-step" aria-label="קישור לסעיף זה">#</a></h2>
+<h3 id="4-1-adding-a-layer">4.1 הוספת שכבה (מתבצע פעם אחת לכל שכבה)<a class="anchor-link" href="#4-1-adding-a-layer" aria-label="קישור לסעיף זה">#</a></h3>
+<ol>
+<li><strong>חיבור (Connection).</strong> התוסף משתמש בחיבור Oracle שמור ב-QGIS (<em>Browser → Oracle</em>), כולל שם המשתמש והסיסמה או הגדרת האימות (authentication config).</li>
+<li><strong>עמודות (Columns).</strong> התוסף קורא את <code dir="ltr">ALL_TAB_COLUMNS</code>. עמודת ה-<code dir="ltr">ST_GEOMETRY</code> הופכת לגיאומטריה, ושאר העמודות הופכות לשדות (fields):</li>
+</ol>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>סוג נתונים ב-Oracle</th>
+<th>שדה ב-QGIS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="ltr">NUMBER(p≤9, 0)</code></td>
+<td>Integer</td>
+</tr>
+<tr>
+<td><code dir="ltr">NUMBER(p&gt;9, 0)</code> / <code dir="ltr">NUMBER(*,0)</code></td>
+<td>Integer64</td>
+</tr>
+<tr>
+<td><code dir="ltr">NUMBER(p,s&gt;0)</code>, <code dir="ltr">NUMBER</code>, <code dir="ltr">FLOAT</code>, <code dir="ltr">BINARY_*</code></td>
+<td>Double</td>
+</tr>
+<tr>
+<td><code dir="ltr">VARCHAR2</code>, <code dir="ltr">NVARCHAR2</code>, <code dir="ltr">CHAR</code>, <code dir="ltr">NCHAR</code>, <code dir="ltr">CLOB</code>, <code dir="ltr">NCLOB</code></td>
+<td>String</td>
+</tr>
+<tr>
+<td><code dir="ltr">DATE</code>, <code dir="ltr">TIMESTAMP*</code></td>
+<td>DateTime</td>
+</tr>
+<tr>
+<td><code dir="ltr">BLOB</code>, <code dir="ltr">RAW</code>, <code dir="ltr">LONG</code>, סוגי אובייקטים אחרים (כגון <code dir="ltr">GDB_GEOMATTR_DATA</code>)</td>
+<td>מדולגים (נרשמים ב-log)</td>
+</tr>
+</tbody>
+</table></div>
+<ol start="3">
+<li><strong>מזהה ישות — Feature ID (מפתח).</strong> לפי סדר העדיפויות הבא:
+   - עמודת מזהה השורה הרשומה ב-SDE מתוך <code dir="ltr">SDE.TABLE_REGISTRY</code> (בדרך כלל <code dir="ltr">OBJECTID</code>)
+   - אחרת, עמודה בשם <code dir="ltr">OBJECTID</code>
+   - אחרת, אינדקס ייחודי (unique index) על עמודת מספר שלם בודדת</li>
+<li><strong>מערכת קואורדינטות (CRS).</strong> התוסף קורא את ה-<code dir="ltr">SRID</code> מתוך <code dir="ltr">SDE.ST_GEOMETRY_COLUMNS</code>, לאחר מכן את השורה התואמת ב-<code dir="ltr">SDE.ST_SPATIAL_REFERENCES</code>, ומנסה לפי הסדר:
+   - קוד ה-EPSG
+   - הגדרת ה-WKT (לדוגמה, <code dir="ltr">GCS_WGS_1984</code> של Esri ממופה ל-<code dir="ltr">EPSG:4326</code>)
+   - ברירת מחדל: <code dir="ltr">EPSG:4326</code></li>
+<li><strong>סוג הגיאומטריה.</strong> התוסף ממיר את 50 הצורות הראשונות שאינן NULL וקובע אם מדובר ב-Point, Line או Polygon. אם לאחת מהצורות הללו יש Z או M, השכבה מקבלת Z או M בהתאם. סוג השכבה הוא תמיד גרסת ה-<strong>Multi</strong> (למשל <code dir="ltr">MultiPolygonZ</code>), כך שצורות יחידות ומרובות-חלקים (multipart) יכולות להתקיים יחד באותה שכבה.</li>
+<li><strong>תיחום (Extent).</strong> נקרא מתוך <code dir="ltr">SDE.LAYERS</code> (מיידי). רק אם הטבלה אינה רשומה שם, התוסף מחשב אותו מתוך מעטפות הצורות.</li>
+<li><strong>שמירה במקור השכבה (Layer source).</strong> המפתח, סוג הגיאומטריה וה-CRS נכתבים לתוך מחרוזת המקור של השכבה, כך שפתיחה מחדש של הפרויקט מדלגת על שלב הזיהוי.</li>
+</ol>
+<h3 id="4-2-drawing-the-map">4.2 ציור המפה<a class="anchor-link" href="#4-2-drawing-the-map" aria-label="קישור לסעיף זה">#</a></h3>
+<p>בכל ריענון תצוגה (הזזה או זום), QGIS מבקשת מספק הנתונים את הישויות הנמצאות בתיחום הנראה לעין. התוסף שולח שאילתת SQL אחת (מוצגת כאן בצורה מופשטת):</p>
+<div class="code-block" dir="ltr" data-lang="sql"><div class="code-header"><span class="code-lang">SQL</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-sql">SELECT t.&quot;OBJECTID&quot;, &lt;only the columns the style/labels need&gt;, sde.st_asbinary(t.&quot;SHAPE&quot;)
+FROM   &quot;OWNER&quot;.&quot;TABLE&quot; t
+WHERE  sde.st_envintersects(t.&quot;SHAPE&quot;, :xmin, :ymin, :xmax, :ymax) = 1   -- ST spatial index
+  AND  (&lt;layer filter, if any&gt;)
+</code></pre></div>
+<ul>
+<li>אם התיחום הנראה לעין מכיל את השכבה כולה, התנאי המרחבי מושמט ומתבצעת סריקה רגילה (plain scan).</li>
+<li>השורות מגיעות באצוות (batches) של 1,000. כל WKB הופך ל-<code dir="ltr">QgsGeometry</code>, והישות מועברת למנוע הרינדור של QGIS.</li>
+<li>בעבודה עם <strong>סשנים מקביליים (parallel sessions)</strong> (ברירת מחדל 4; טווח 1–16 בדיאלוג), קריאה גדולה מפוצלת ל-N חלקים הרצים במקביל על N חיבורי Oracle (§8).</li>
+</ul>
+<h3 id="4-3-attribute-table-identify">4.3 טבלת מאפיינים, זיהוי (Identify) ובחירה<a class="anchor-link" href="#4-3-attribute-table-identify" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>טבלת מאפיינים (Attribute table).</strong> QGIS מבקשת ישויות <em>ללא גיאומטריה</em>, ולכן התוסף משמיט לחלוטין את <code dir="ltr">st_asbinary</code> מהשאילתה. זוהי השאילתה הזולה והמהירה ביותר האפשרית.</li>
+<li><strong>זיהוי / בחירה לפי מלבן (Identify / select by rectangle).</strong> האינדקס מאתר מועמדים לפי מעטפת (envelope). לאחר מכן התוסף בודק חיתוך <strong>מדויק</strong> של הגיאומטריה מול המלבן בצד הלקוח, כך שמוחזרות רק צורות שאכן נחתכות איתו.</li>
+<li><strong>בחירה לפי מזהה (Selection by ID)</strong> (למשל "Zoom to selected"): מבוצעת עם <code dir="ltr">WHERE OBJECTID IN (...)</code>, במקטעים של 1,000.</li>
+</ul>
+<hr />
+<h2 id="5-polygons">5. פוליגונים: טבעות, חורים וריבוי חלקים (Multipart)<a class="anchor-link" href="#5-polygons" aria-label="קישור לסעיף זה">#</a></h2>
+<h3 id="5-1-what-esri-stores">5.1 מה Esri מאחסנת<a class="anchor-link" href="#5-1-what-esri-stores" aria-label="קישור לסעיף זה">#</a></h3>
+<p>פוליגון של Esri הוא רשימה של <strong>טבעות (rings)</strong> — מסלולים סגורים — ולא מבנה מקונן. כל טבעת היא אחת משתיים:</p>
+<ul>
+<li><strong>טבעת חיצונית (exterior ring):</strong> הגבול החיצוני (המוסכמה של Esri היא כיוון השעון).</li>
+<li><strong>טבעת פנימית (interior ring):</strong> <strong>חור (hole)</strong> (נגד כיוון השעון במוסכמה של Esri).</li>
+</ul>
+<h3 id="5-2-ogc-model">5.2 מה מחזירה הפונקציה <code dir="ltr">sde.st_asbinary</code> (מודל OGC)<a class="anchor-link" href="#5-2-ogc-model" aria-label="קישור לסעיף זה">#</a></h3>
+<p>פורמט OGC WKB הוא מקונן. הפונקציה של Esri מקבצת את הטבעות:</p>
+<ul>
+<li>כל טבעת חיצונית יחד עם החורים שבתוכה הופכת ל-<strong>Polygon</strong> אחד של OGC (הטבעת החיצונית ראשונה, ואחריה הטבעות הפנימיות שלה).</li>
+<li>אם יש יותר מטבעת חיצונית אחת, התוצאה היא <strong>MultiPolygon</strong>.</li>
+</ul>
+<p>לכן, "פוליגון עם 2 טבעות" יכול להיות אחד משני מקרים, ושניהם מטופלים כהלכה:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מקרה</th>
+<th>טבעות</th>
+<th>פלט WKB מ-Oracle</th>
+<th>ב-QGIS</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>פוליגון עם חור</td>
+<td>1 חיצונית + 1 פנימית</td>
+<td><code dir="ltr">Polygon</code> עם 2 טבעות</td>
+<td>החור ריק (אינו צבוע), והשטח אינו כולל את החור</td>
+</tr>
+<tr>
+<td>שני חלקים נפרדים</td>
+<td>2 חיצוניות</td>
+<td><code dir="ltr">MultiPolygon</code> עם 2 פוליגונים</td>
+<td>ישות אחת, שני חלקים מלאים</td>
+</tr>
+<tr>
+<td>אי בתוך חור</td>
+<td>חיצונית + חור + חיצונית בתוך החור</td>
+<td><code dir="ltr">MultiPolygon</code>: (חיצונית + חור), (אי)</td>
+<td>מצויר כראוי</td>
+</tr>
+<tr>
+<td>ריבוי חורים</td>
+<td>1 חיצונית + N פנימיות</td>
+<td><code dir="ltr">Polygon</code> עם N+1 טבעות</td>
+<td>כל החורים ריקים</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="5-3-plugin-handling">5.3 כיצד התוסף מטפל בהם<a class="anchor-link" href="#5-3-plugin-handling" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>מבנה הטבעות מועבר ללא שינוי.</strong> אין סידור מחדש, שינוי כיוון, מיזוג, איחוד (dissolve) או "תיקון".</li>
+<li><strong>המרת Polygon בודד ל-MultiPolygon.</strong> פוליגון יחיד נעטף כ-MultiPolygon בעל חלק אחד, כך שלכל השכבה יש סוג אחיד. פעולה זו אינה משנה קואורדינטות, טבעות או חורים.</li>
+<li><strong>כיוון הטבעות אינו משנה ב-QGIS.</strong> ציור, חישוב שטח, אורך, Identify ובדיקות מרחביות (GEOS) פועלים בכל כיוון טבעת. התוסף אינו משנה את הכיוון.</li>
+<li><strong>תקינות גיאומטרית (Validity) אינה משתנה.</strong> כללי הפשטות (simple) של Esri קרובים לכללי התקינות של OGC אך אינם זהים; מקרים מסוימים של נגיעה עצמית של טבעות מטופלים אחרת. אם אתם מריצים כלי עיבוד גיאומטרי (geoprocessing) ב-QGIS הדורשים קלט תקין לחלוטין, בדקו תחילה עם <em>Vector → Geometry Tools → Check Validity</em> ותקנו עם <em>Fix Geometries</em> במידת הצורך. לתצוגה ו-Identify רגילים אין בכך צורך.</li>
+</ul>
+<h3 id="5-4-lines-and-points">5.4 קווים ונקודות<a class="anchor-link" href="#5-4-lines-and-points" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>קווים (Lines).</strong> מסלול יחיד הופך ל-<code dir="ltr">LineString</code>, ומספר מסלולים הופכים ל-<code dir="ltr">MultiLineString</code>. השכבה היא תמיד <code dir="ltr">MultiLineString(Z)</code>.</li>
+<li><strong>נקודות (Points).</strong> <code dir="ltr">Point</code> או <code dir="ltr">MultiPoint</code>. השכבה היא תמיד <code dir="ltr">MultiPoint(Z)</code>.</li>
+</ul>
+<hr />
+<h2 id="6-other-geometry-details">6. פרטים גיאומטריים נוספים<a class="anchor-link" href="#6-other-geometry-details" aria-label="קישור לסעיף זה">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>נושא</th>
+<th>התנהגות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>ערכי Z</strong></td>
+<td>נשמרים כאשר לנתונים יש Z. האפשרות "Force 2D" משמיטה Z ו-M בצד הלקוח.</td>
+</tr>
+<tr>
+<td><strong>ערכי M</strong></td>
+<td>נשמרים אם קיימים, אחרת ללא.</td>
+</tr>
+<tr>
+<td><strong>דיוק (Precision)</strong></td>
+<td>הקואורדינטות מגיעות מרשת המספרים השלמים של Esri כערכי <code dir="ltr">double</code>. התוסף <strong>אינו מבצע עיגול</strong>; מתקבל בדיוק מה ש-ArcGIS מאחסנת.</td>
+</tr>
+<tr>
+<td><strong>צורות NULL / ריקות</strong></td>
+<td>הישות מופיעה בטבלת המאפיינים ללא גיאומטריה ואינה מצוירת.</td>
+</tr>
+<tr>
+<td><strong>עקומות אמיתיות (True curves)</strong></td>
+<td><code dir="ltr">ST_GEOMETRY</code> מחזיק קודקודים מרובי-נקודות (densified). ב-geodatabases, תוכנת ArcGIS שומרת פרמטרים של עקומות אמיתיות בנפרד (בעמודת ה-BLOB בשם <code dir="ltr">GDB_GEOMATTR_DATA</code>), שעליה התוסף מדלג. מתקבלת הצורה המרובת-נקודות שגם פונקציות ה-ST רואות.</td>
+</tr>
+<tr>
+<td><strong>מערכת קואורדינטות (CRS)</strong></td>
+<td>מזוהה אוטומטית מתוך מערכת הייחוס של SDE (ברירת מחדל <code dir="ltr">EPSG:4326</code>). אם ה-CRS של פרויקט QGIS שונה, QGIS מבצע הטלה מחדש בזמן אמת (on the fly).</td>
+</tr>
+<tr>
+<td><strong>סוגי גיאומטריה מעורבים בטבלה אחת</strong></td>
+<td>סוג השכבה נקבע לפי 50 הצורות הראשונות. צורות מסוג אחר (מקרה נדיר) אינן מצוירות על ידי מנוע הרינדור של השכבה.</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="7-filters-and-expressions">7. מסננים וביטויים (Filters &amp; Expressions)<a class="anchor-link" href="#7-filters-and-expressions" aria-label="קישור לסעיף זה">#</a></h2>
+<ul>
+<li><strong>מסנן שכבה — Layer filter</strong> (<em>לחיצה ימנית ← Filter…</em>): <strong>פסוקית WHERE רגילה של Oracle SQL</strong>, למשל <code dir="ltr">"STATUS" = 'A' AND "AREA_M2" &gt; 1000</code>. המסנן מאומת תחילה מול Oracle ונשמר במקור השכבה (<code dir="ltr">sql=</code>). כל השאילתות, ספירות הישויות ורשימות הערכים הייחודיים מכבדות אותו.</li>
+<li><strong>ביטויי QGIS</strong> (בחירה לפי ביטוי, סגנונות מבוססי חוקים, סינון בטבלת מאפיינים). חלקים פשוטים מתורגמים ל-Oracle SQL כדי שהסינון יתבצע במסד הנתונים:</li>
+<li><code dir="ltr">=</code>, <code dir="ltr">&lt;&gt;</code>, <code dir="ltr">&lt;</code>, <code dir="ltr">&lt;=</code>, <code dir="ltr">&gt;</code>, <code dir="ltr">&gt;=</code></li>
+<li><code dir="ltr">LIKE</code>, <code dir="ltr">ILIKE</code>, <code dir="ltr">NOT LIKE</code></li>
+<li><code dir="ltr">IN</code>, <code dir="ltr">NOT IN</code></li>
+<li><code dir="ltr">IS NULL</code>, <code dir="ltr">IS NOT NULL</code></li>
+<li><code dir="ltr">AND</code>, <code dir="ltr">OR</code>, <code dir="ltr">NOT</code></li>
+<li><code dir="ltr">+</code>, <code dir="ltr">-</code>, <code dir="ltr">*</code>, המופעלים על עמודות מספר וטקסט</li>
+</ul>
+<p>כל ביטוי מורכב יותר (פונקציות, תאריכים, <code dir="ltr">$area</code> וכו') מחושב על ידי QGIS. תוכנת QGIS תמיד בודקת מחדש את <strong>הביטוי המלא</strong> על הנתונים שחוזרים, כך שהתרגום משפיע על המהירות בלבד ולעולם לא על נכונות התוצאות.</p>
+<h3 id="expression-variables">משתני ביטויים ופונקציות גיאומטריה<a class="anchor-link" href="#expression-variables" aria-label="קישור לסעיף זה">#</a></h3>
+<p>שכבות ST Geometry הן שכבות וקטוריות רגילות ב-QGIS, ולכן כל משתנה ופונקציית ביטוי פועלים עליהן. הדבר כולל סגנונות מבוססי חוקים ותכונות מוגדרות-נתונים, תוויות, מחשבון שדות בשדות וירטואליים, בחירה לפי ביטוי, פעולות (actions) ופריסות הדפסה (print layouts).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>סוג</th>
+<th>דוגמאות</th>
+<th>הערות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>מפה ופרויקט</td>
+<td><code dir="ltr">@map_scale</code>, <code dir="ltr">@map_extent</code>, <code dir="ltr">@project_crs</code></td>
+<td>חוקים כגון <code dir="ltr">CASE WHEN @map_scale &gt; 8000 THEN L &gt; 0.8 ELSE L &gt; 0 END</code> עובדים. על עמודות SQL של שכבת שאילתה הם מהירים במיוחד (§20).</td>
+</tr>
+<tr>
+<td>שכבה וישות</td>
+<td><code dir="ltr">@layer_name</code>, <code dir="ltr">@id</code> / <code dir="ltr">$id</code>, <code dir="ltr">@row_number</code></td>
+<td><code dir="ltr">$id</code> הוא מפתח השכבה (<code dir="ltr">OBJECTID</code>), או מספר השורה בשכבת שאילתה ללא מפתח ייחודי.</td>
+</tr>
+<tr>
+<td>גיאומטריה</td>
+<td><code dir="ltr">$area</code>, <code dir="ltr">$length</code>, <code dir="ltr">$perimeter</code>, <code dir="ltr">$x</code>, <code dir="ltr">$y</code>, <code dir="ltr">area($geometry)</code></td>
+<td>מחושבים על ידי QGIS מתוך הגיאומטריה. <code dir="ltr">$area</code> ו-<code dir="ltr">$length</code> משתמשים באליפסואיד וביחידות הפרויקט (<em>Project → Properties → General</em>). <code dir="ltr">area($geometry)</code> משתמש ביחידות השכבה (מעלות עבור <code dir="ltr">EPSG:4326</code>).</td>
+</tr>
+<tr>
+<td>מידות שמורות</td>
+<td><code dir="ltr">SHAPE.len</code>, <code dir="ltr">SHAPE.area</code></td>
+<td>אלו ביטויי <strong>Oracle</strong>, לא ביטויי QGIS. השתמשו בהם ב-SQL של שכבת שאילתה (ללא קריאת Esri לכל שורה). בביטויי QGIS השתמשו בעמודת ה-SQL שהם מפיקים.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>שני מקומות שאינם מקבלים משתני QGIS:</strong>
+- <strong>מסנן שכבה (Layer filter).</strong> זהו Oracle SQL, ולכן לא ניתן להשתמש בו ב-<code dir="ltr">@map_scale</code>. הכניסו לוגיקה תלוית קנה-מידה לחוקי הסגנון (renderer rules) או לנראות תלוית קנה-מידה (scale-dependent visibility).
+- <strong>תצוגה מקדימה מהירה (Fast overview).</strong> בהתרחקות (zoom out) כאשר האפשרות <em>Simplify on provider side</em> מסומנת (§15), ישות הקטנה מפיקסל אחד מגיעה כריבוע בגודל פיקסל. סגנונות המשתמשים ב-<code dir="ltr">$area</code>, <code dir="ltr">$length</code> או geometry generator רואים את הריבוע הזה במקום את הצורה האמיתית. בטלו את הסימון, או הגדירו <em>maximum scale</em>, אם הסגנון תלוי בגיאומטריה מדויקת בקני-מידה קטנים.</p>
+<p>הפונקציות <code dir="ltr">$area</code> ו-<code dir="ltr">$length</code> מחושבות עבור כל ישות בכל ציור מחדש. בטבלאות של מיליוני ישויות, ערך המחושב מראש בשכבת שאילתה (<code dir="ltr">SUM(t.SHAPE.len)</code>) או שדה שמור זולים בהרבה.</p>
+<hr />
+<h2 id="8-performance-design">8. ארכיטקטורת ביצועים (כל מה שהופך את התוסף למהיר)<a class="anchor-link" href="#8-performance-design" aria-label="קישור לסעיף זה">#</a></h2>
+<p>מדידות מוקדמות עם דרייבר Qt OCI הראו שקריאת ה-LOB הגולמי, <code dir="ltr">st_asbinary</code> ו-<code dir="ltr">st_astext</code> עולים בערך אותו זמן לכל שורה. כלומר, צוואר הבקבוק היה <strong>שליפת LOB נפרדת לכל שורה</strong>, ולא ההמרה עצמה. בתצוגות מפה קטנות, האינדקס המרחבי ST היה מהיר בסדר גודל מסינון רגיל על עמודות המעטפת. התכנון נגזר מכך:</p>
+<p><strong>צד מסד הנתונים</strong></p>
+<ol>
+<li><strong>שליפת LOBs ברצף (inline).</strong> הדרייבר <code dir="ltr">python-oracledb</code> מוגדר להחזיר ערכי BLOB/CLOB כבייטים או מחרוזות רגילות בתוך כל אצווה, במקום מצביעי LOB הדורשים סבב רשת נוסף לכל שורה. זה היה צוואר הבקבוק המרכזי.</li>
+<li><strong>אצוות של 1,000 שורות</strong> (<code dir="ltr">array size</code> + <code dir="ltr">prefetch</code>) בכל סבב רשת.</li>
+<li><strong>אינדקס מרחבי ST</strong> לתיחום המפה (<code dir="ltr">sde.st_envintersects</code>); מדולג כאשר כל השכבה נראית לעין.</li>
+<li><strong>סשנים מקביליים (Parallel sessions)</strong> (ברירת מחדל 4). קריאת מפה גדולה מפוצלת ל-N חלקים הנשלפים במקביל, כל אחד בסשן Oracle משלו:
+   - עם האינדקס המרחבי, <strong>אזור התצוגה נחתך ל-N רצועות (strips)</strong>. כל סשן סורק את האינדקס רק בתוך הרצועה שלו, וכל ישות שייכת לרצועה אחת בדיוק: זו המכילה את פינת המעטפת שלה (חתוכה לתצוגה). עבודת האינדקס <strong>מתחלקת</strong> בין הסשנים ולעולם אינה חוזרת על עצמה.
+   - ללא האינדקס (סריקה רגילה או שכבה מלאה), השורות מפוצלות לפי טווחי <code dir="ltr">OBJECTID</code>, כך שכל סשן קורא רק את החלק שלו בטבלה.
+   - הטווח הראשון והאחרון פתוחים בקצותיהם, כך ששורות שנוספו מאוחר יותר לעולם אינן מתפספסות.</li>
+<li><strong>עיבוד מקבילי בצנרת (Pipelining).</strong> תהליכוני רקע (background threads) שולפים את האצוות הבאות בזמן ש-QGIS בונה ישויות מהאצווה הנוכחית. תור מוגבל (bounded queue) שומר על צריכת זיכרון קבועה. ביטול ציור המפה עוצר את התהליכונים מיד.</li>
+<li><strong>מאגר חיבורים (Connection pool)</strong> (עד 64 סשנים הנשמרים פתוחים), כך שציורים מחדש אינם מתחברים מחדש.</li>
+<li><strong>שליפת העמודות הנדרשות בלבד.</strong> רינדור מבקש רק את העמודות שבהן משתמשים הסגנון והתוויות, וטבלת המאפיינים אינה מבקשת גיאומטריה כלל.</li>
+<li><strong>משתני קישור (Bind variables)</strong> עבור התיחום וערכי הסינון, כך ש-Oracle משתמשת שוב בתוכנית הריצה המנותחת (parsed statement) בכל הזזת מפה.</li>
+<li><strong>דחיפת מגבלות שורות ל-Oracle</strong> (<code dir="ltr">FETCH FIRST n ROWS ONLY</code>), רק כאשר הדבר מדויק בוודאות.</li>
+<li><strong>מטא-דאטה זול.</strong> התיחום מגיע מ-<code dir="ltr">SDE.LAYERS</code>, טווח ה-<code dir="ltr">OBJECTID</code> מהאינדקס הייחודי, והמפתח, הסוג וה-CRS שזוהו נשמרים בפרויקט, כך שפתיחה מחדש אינה מריצה שאילתות זיהוי.</li>
+</ol>
+<p><strong>צד הלקוח (לכל ישות)</strong></p>
+<ol start="11">
+<li>נתוני WKB מועברים ישירות למפענח ה-C++ של QGIS (<code dir="ltr">fromWkb</code>); אין פענוח גיאומטריה ב-Python.</li>
+<li>הגיאומטריה מומרת ל-Multi או ל-Z רק כאשר סוגה שונה מסוג השכבה.</li>
+<li>מאפיינים (attributes) מועתקים כרשימה אחת; רק עמודות <code dir="ltr">DATE</code>/<code dir="ltr">TIMESTAMP</code> דורשות המרה.</li>
+<li>השדות מצורפים ללא אתחול מחדש, והתמרת קואורדינטות מדולגת כאשר אינה נדרשת.</li>
+</ol>
+<p><strong>הגדרות בדיאלוג</strong></p>
+<ul>
+<li><strong>Driver:</strong> תמיד Auto (<code dir="ltr">python-oracledb</code>, עם גיבוי ל-Qt OCI); אינו בחירת משתמש מאז גרסה 1.7.</li>
+<li><strong>Parallel sessions</strong> (לשונית General settings): 1 עד 16. הערך 1 פירושו סשן בודד וללא תהליכוני רקע.</li>
+</ul>
+<p><strong>הגדרות QGIS שמשפרות ביצועים גם הן</strong> (<em>Settings → Options → Rendering</em>):</p>
+<ul>
+<li><strong>Render layers in parallel:</strong> פעיל (ברירת מחדל).</li>
+<li><strong>Use render caching where possible:</strong> פעיל (ברירת מחדל). ציורים מחדש לאחר שינוי בחירה או תוויות משתמשים במטמון.</li>
+<li><strong>Simplify geometry / threshold:</strong> פעיל (ברירת מחדל). מתבצע בצד הלקוח ומאיץ משמעותית ציור של פוליגונים מפורטים בהתרחקות.</li>
+<li>השתמשו ב-<strong>scale-dependent visibility</strong> בשכבות ענק, כדי שלא יצוירו בקני-מידה קטנים.</li>
+<li>שמרו על <strong>CRS הפרויקט = EPSG:4326</strong> במידת האפשר כדי להימנע מהטלה מחדש בזמן אמת.</li>
+</ul>
+<blockquote>
+<p><strong>הערה למנהל מסד הנתונים (DBA):</strong> בזמן שמשורטטת שכבה גדולה, התוסף עשוי להשתמש בעד <em>N</em> (הגדרת המקביליות) סשנים נוספים עבור אותה שכבה. סשנים לא פעילים נשארים במאגר (עד 48 לחיבור) עד לסגירת QGIS. הגדירו "Parallel sessions" ל-1 כדי להשתמש בסשן יחיד לכל קריאה.</p>
+</blockquote>
+<hr />
+<h2 id="9-drivers-and-connections">9. דרייברים וחיבורים<a class="anchor-link" href="#9-drivers-and-connections" aria-label="קישור לסעיף זה">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>דרייבר</th>
+<th>מתי בשימוש</th>
+<th>הערות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>python-oracledb thin</strong></td>
+<td>ברירת מחדל</td>
+<td>Python טהור, אינו דורש Oracle client. הנתיב המהיר ביותר.</td>
+</tr>
+<tr>
+<td><strong>python-oracledb thick</strong></td>
+<td>אוטומטי אם השרת מסרב למצב thin (למשל בהגדרות הצפנת רשת מסוימות)</td>
+<td>משתמש בספריות ה-Oracle client המצורפות ל-QGIS (<code dir="ltr">oci.dll</code>).</td>
+</tr>
+<tr>
+<td><strong>Qt OCI (QOCISPATIAL)</strong></td>
+<td>גיבוי אוטומטי</td>
+<td>הדרייבר שבו QGIS עצמה משתמשת. איטי יותר (LOBs נשלפים שורה אחר שורה, ללא מקביליות).</td>
+</tr>
+</tbody>
+</table></div>
+<p>החבילה <code dir="ltr">python-oracledb</code> נלקחת מסביבת ה-Python של QGIS אם היא מותקנת בה; אחרת נעשה שימוש בעותק המצורף בתיקיית <code dir="ltr">ext/</code> של התוסף (<code dir="ltr">python-oracledb 3.3.0</code>, יחד עם <code dir="ltr">cryptography 45.0.7</code>, <code dir="ltr">cffi 1.17.1</code> ו-<code dir="ltr">pycparser 2.22</code> עבור מצב thin, מקומפלים ל-Python 3.12 / Windows 64-bit — ראו <code dir="ltr">vendor/README.md</code>). ללא שניהם, נעשה שימוש בדרייבר Qt OCI.</p>
+<p>פרטי ההזדהות (credentials) מגיעים מחיבור ה-QGIS או מהגדרת האימות (authentication config). אם לא נשמרו פרטים, התוסף מבקש אותם פעם אחת בהפעלת QGIS ושומר אותם בזיכרון בלבד.</p>
+<hr />
+<h2 id="10-versioned-data">10. נתונים מנוהלי גרסאות (Versioned Data)<a class="anchor-link" href="#10-versioned-data" aria-label="קישור לסעיף זה">#</a></h2>
+<ul>
+<li>כברירת מחדל התוסף קורא את <strong>טבלת הבסיס (base table)</strong>. במנגנון <strong>traditional versioning</strong>, עריכות הנמצאות בטבלאות השינויים (<code dir="ltr">A&lt;n&gt;</code> / <code dir="ltr">D&lt;n&gt;</code>) וטרם נדחסו (compressed) לטבלת הבסיס <strong>אינן נראות</strong> בה.</li>
+<li>מאז גרסה 1.7, טבלה שיש לה versioned view נקראת <strong>תמיד דרך <code dir="ltr">&lt;TABLE&gt;_EVW</code></strong> (גרסת <strong>DEFAULT</strong>), ושם השכבה מסתיים ב-<strong>EVW</strong>. טבלאות ללא מבט כזה נקראות ישירות. גרסאות שמיות (named versions) אחרות אינן נתמכות.</li>
+</ul>
+<h3 id="hybrid-read">מהיר ומדויק: הקריאה ההיברידית (Hybrid Read)<a class="anchor-link" href="#hybrid-read" aria-label="קישור לסעיף זה">#</a></h3>
+<p>המבט <code dir="ltr">_EVW</code> הוא view מורכב (טבלת בסיס, פחות מחיקות, ועוד הוספות, על פני מצבי גרסאות). Oracle אינה יכולה להשתמש דרכו באינדקס המרחבי ST ביעילות, ולכן שאילתה ישירה עליו איטית. התוסף מפצל אפוא כל קריאה לשתיים:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>ישויות</th>
+<th>מאיפה נקראות</th>
+<th>מדוע זה מדויק</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>מעולם לא נערכו</strong> (<code dir="ltr">OBJECTID</code> אינו באף אחת מטבלאות הדלתא <code dir="ltr">A&lt;n&gt;</code> או <code dir="ltr">D&lt;n&gt;</code>)</td>
+<td><strong>טבלת הבסיס</strong>, עם אינדקס ST, רצועות מקביליות והמפענח המקומי</td>
+<td>ללא עריכה, שורת הבסיס <em>היא</em> שורת ה-DEFAULT</td>
+</tr>
+<tr>
+<td><strong>נערכו</strong> (<code dir="ltr">OBJECTID</code> נמצא ב-<code dir="ltr">A&lt;n&gt;</code> או ב-<code dir="ltr">D&lt;n&gt;</code>)</td>
+<td><strong><code dir="ltr">&lt;TABLE&gt;_EVW</code></strong>, צורות מומרות על ידי Esri (<code dir="ltr">sde.st_asbinary</code>) באותה שאילתה</td>
+<td>המבט של Esri קובע את מצב ה-DEFAULT שלהן (עודכנה, נוספה או נמחקה); טבלאות עריכה עשויות להיכתב על ידי לקוחות אחרים, ולכן צורותיהן לעולם אינן עוברות דרך המפענח המקומי</td>
+</tr>
+</tbody>
+</table></div>
+<p>צורות ערוכות השמורות עם SRID שונה משל השכבה (למשל שנכתבו בתהליך SQL/ETL) מומרות באמצעות <code dir="ltr">sde.st_transform</code>, או שאינן מצוירות אם ההמרה נכשלת; כל צורה המומרת על ידי Esri חייבת גם להתאים למעטפת השמורה של Esri — בניין לעולם אינו מצויר במקום הלא נכון.</p>
+<p>אותה הגנה חלה בכל נתיב (1.7):
+- <strong>מפענח מקומי כבוי</strong> (לא אומת עבור הטבלה): Esri ממירה כל צורה, והמעטפת השמורה של Esri נקראת איתה; צורה שאינה תואמת לה אינה מצוירת.
+- <strong>קריאה ישירה של versioned view</strong> (טבלאות הדלתא אינן גלויות למשתמש, ולכן אין קריאה היברידית): צורות בעלות SRID שונה משל השכבה אינן מצוירות (לא ניתן לבדוק בזול שם אם <code dir="ltr">sde.st_transform</code> פועלת עליהן).
+<em>Run tests</em> ← <strong>קוד EVW</strong> מסתיים ב-<code dir="ltr">L=1/0</code> (מפענח מקומי פעיל/כבוי).</p>
+<p><strong>איזו גרסה מוצגת:</strong> המבט <code dir="ltr">&lt;TABLE&gt;_EVW</code> של Esri מציג את מצב הגרסה המוגדר בסשן של Oracle, ושומר אותו כל עוד הסשן חי. התוסף ממחזר סשנים (pool), ולכן בכל פעם שנלקח סשן הוא מוגדר ל-<strong>מצב הנוכחי של DEFAULT</strong> באמצעות <code dir="ltr">sde.version_util.set_current_version</code> — המפה מציגה בדיוק את מה ש-ArcGIS מציגה ב-DEFAULT. ללא גרסאות, או ללא הרשאה לקרוא לפרוצדורה, לא מוגדר דבר (מדווח כ-<code dir="ltr">V=0</code> / <code dir="ltr">V=-</code> בקוד ה-Sea).</p>
+<p><strong>איתור ישויות המצוירות במקום שגוי:</strong> בחרו כמה ישויות על המפה (השאירו אותן בתצוגה) ולחצו על <em>Run tests</em> על אותה טבלה. כל ישות שנבחרה מצוירת שוב עם הגדרות התצוגה, התצוגה המקדימה והמקביליות של המפה (ופעם אחת לפי המזהה שלה בלבד) ומושווית למעטפת של Esri ב-<code dir="ltr">&lt;TABLE&gt;_EVW</code> ובטבלה, לשורותיה בטבלאות הדלתא A/D ול-SRID שלה. התוצאה היא שורת <strong>Sea code</strong>: <code dir="ltr">W=H S=&lt;srid&gt; L=1 P=4 n=2 | #1:a1d0v1t1 s11 e1 F=v R=v | ...</code> — האותיות <code dir="ltr">F</code>/<code dir="ltr">R</code> מציינות האם הצורה שנקראה לפי מזהה / צוירה על המפה יושבת על מעטפת ה-versioned view (<code dir="ltr">v</code>), של הטבלה (<code dir="ltr">t</code>), שתיהן (<code dir="ltr">b</code>), אף אחת (<code dir="ltr">0</code>), ו-<code dir="ltr">kK</code> מציין את המרחק ביחידות מפה ($10^K$).</p>
+<p><code dir="ltr">&lt;n&gt;</code> הוא מזהה הרישום של שכבת הישויות ב-<code dir="ltr">SDE.TABLE_REGISTRY</code>; ההתאמה מתבצעת תמיד על עמודת המזהה הרשומה שלה (זו שאליה מפנה <code dir="ltr">D&lt;n&gt;.SDE_DELETES_ROW_ID</code>), גם כאשר השכבה משתמשת במפתח אחר. החלק שלא נערך משתמש בשתי תתי-שאילתות <code dir="ltr">NOT IN</code> נפרדות (אחת לכל טבלת דלתא), ש-Oracle מריצה כ-hash anti-joins בכל גרסה. קבוצת הישויות שנערכו נקראת מחדש בכל ציור מפה, כך שעריכות מופיעות מיד עם שמירתן. אלא אם עריכות לעולם אינן נדחסות, חלקן יחסית קטן, ועלות הקריאה דומה לקריאת טבלה רגילה.</p>
+<p>הלוג מציג <code dir="ltr">versioned view read as hybrid …</code> בעת טעינת השכבה, ולוג התזמון מציג <code dir="ltr">evw=hybrid</code>. אם טבלאות הדלתא אינן גלויות למשתמש שלכם, התוסף קורא את <code dir="ltr">_EVW</code> ישירות (איטי יותר, תוצאה זהה).</p>
+<hr />
+<h2 id="11-limitations">11. מגבלות ושיקולים<a class="anchor-link" href="#11-limitations" aria-label="קישור לסעיף זה">#</a></h2>
+<h3 id="what-it-does-not-do">מה התוסף אינו עושה<a class="anchor-link" href="#what-it-does-not-do" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>קריאה בלבד (Read-only):</strong> אין עריכה, הוספה או מחיקה של ישויות. השתמשו ב-ArcGIS, או העבירו את השכבה ל-PostgreSQL באמצעות <em>Change source</em>, אם עליכם לערוך.</li>
+<li><strong>QGIS Server:</strong> טרם נתמך. הספק תוכנן כך שניתן יהיה לטעון אותו שם בעתיד, אך הדבר טרם נארז.</li>
+<li><strong>גרסאות (Versions):</strong> קורא את טבלת הבסיס, או את גרסת <strong>DEFAULT</strong> דרך <code dir="ltr">&lt;TABLE&gt;_EVW</code>. גרסאות שמיות אחרות ונקודות זמן היסטוריות (historical moments) אינן נתמכות (§10).</li>
+<li><strong>עקומות אמיתיות (True curves):</strong> הצורות מצוירות כקודקודים מרובי-נקודות (densified), כפי ש-Esri מאחסנת אותן (§17).</li>
+<li><strong>מערכי נתונים של Raster, Annotation, Dimension, Topology ו-Network</strong> אינם נקראים. נקראות רק שכבות ישויות וטבלאות בעלות עמודת <code dir="ltr">ST_GEOMETRY</code>.</li>
+<li><strong>טבלאות <code dir="ltr">SDO_GEOMETRY</code></strong> אינן מטופלות על ידי תוסף זה. השתמשו בספק ה-Oracle המובנה של QGIS עבורן.</li>
+</ul>
+<h3 id="data-and-keys">נתונים ומפתחות<a class="anchor-link" href="#data-and-keys" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li>טבלאות <strong>ללא מפתח ייחודי של מספר שלם</strong> דורשות הגדרה מפורשת <code dir="ltr">key='COLUMN'</code> במקור השכבה.</li>
+<li><strong>תיחום שכבה (Layer extent):</strong> התיחום המדויק מחושב בעת הוספת השכבה ומתרענן ברקע בכל פתיחת פרויקט. עד לסיום החישוב, <em>Zoom to layer</em> משתמש בתיחום השמור.</li>
+<li><strong>סוגי גיאומטריה מעורבים</strong> בטבלה אחת: סוג השכבה נקבע מ-50 הצורות הראשונות. צורות מסוג אחר אינן מצוירות (§6).</li>
+<li><strong>CRS:</strong> מזוהה מתוך מערכת הייחוס של SDE, עם <code dir="ltr">EPSG:4326</code> כברירת מחדל. אם שכבה מופיעה במקום שגוי, הגדירו את ה-CRS שלה ידנית (<em>Layer Properties → Source</em>) ובדקו את לוג ה-ST_Geometry.</li>
+<li><strong>Domains:</strong> התיאורים נקראים בעת פתיחת הפרויקט. שינויים שבוצעו ב-Domains ב-ArcGIS לאחר מכן יופיעו לאחר פתיחה מחדש או <em>Refresh</em>. אם ה-Domain של שדה משתנה בין Subtypes שונים, השדה לא יקבל Value Map (§22B).</li>
+</ul>
+<h3 id="query-layers">שכבות שאילתה (Query layers)<a class="anchor-link" href="#query-layers" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>עמודות ה-SQL הן תמונת מצב (snapshot).</strong> שאילתת ה-SQL רצה בעת טעינת השכבה, בעת <em>Reload</em> וב-<code dir="ltr">Edit query</code>. הצורות ועמודות הטבלה חיות תמיד, אך ערכים המחושבים ב-SQL (כגון <code dir="ltr">TOTAL_LEN</code>) ורשימת המפתחות השמורים מתעדכנים רק כאשר ה-SQL רץ מחדש. לריענון, לחצו <em>Update</em> בחלון <em>Edit query...</em> (עם אותו SQL), פתחו מחדש את הפרויקט, או הריצו <code dir="ltr">iface.activeLayer().reload()</code> בקונסולת ה-Python.</li>
+<li><strong>מצב צורות מחושבות (Computed-shape mode) שומר כל שורה בזיכרון.</strong> מתאים לאלפי שורות, אך לא למיליונים. עבור טבלאות גדולות, העדיפו את המצב המהיר: החזירו את המפתח או עמודות קישור, ולא צורה מחושבת.</li>
+<li><strong>מגבלת 5,000 הערכים.</strong> עד 5,000 מפתחות או שמות נשלחים ל-Oracle כרשימת <code dir="ltr">IN</code>, כך שרק שורות אלו נקראות. מעבר לכך, השורות נקראות ומסוננות במחשב שלכם לפני הפענוח. התוצאה עדיין מדויקת אך איטית יותר. צמצמו את פסוקית ה-<code dir="ltr">WHERE</code> של השאילתה במידת האפשר.</li>
+<li><strong>חלקי סינון מעורבים</strong> (עמודת טבלה ועמודת SQL בתוך תנאי <code dir="ltr">OR</code> אחד) נבדקים על כל ישות בנפרד. הדבר איטי יותר ומכבה את מיזוג הפיקסלים של התצוגה המקדימה המהירה. העדיפו תנאי <code dir="ltr">AND</code> ברמה העליונה.</li>
+<li><strong>ספירת ישויות (Feature count)</strong> עם סינון על עמודות SQL מתבצעת כשאילתת <code dir="ltr">COUNT</code> אחת ב-Oracle כאשר עוברים עד 5,000 ערכים. מעבר לכך, התוסף סופר על ידי קריאת השורות, פעולה איטית על מיליוני רשומות.</li>
+<li><strong>Oracle SQL בלבד:</strong> מסנן השכבה ושאילתת ה-Query layer חייבים להיות בתחביר Oracle. תחביר ביטויי QGIS משמש רק עבור חלקי סינון הפועלים על עמודות ה-SQL עצמן.</li>
+</ul>
+<h3 id="change-source">החלפת מקור נתונים (Change source)<a class="anchor-link" href="#change-source" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>אילו שכבות עוברות:</strong> רק שכבות ST Geometry ו-PostgreSQL. שכבות אחרות (קבצים, QGIS Oracle, WMS) נשארות כפי שהן.</li>
+<li><strong>מזהי ישויות (Feature IDs) שונים</strong> בין מסדי נתונים. כל דבר שנשמר לפי מזהה ישות (כגון בחירה שמורה) לא יתאים. קשרים (Relations) וצירופים (Joins) לפי ערכי שדות נשמרים.</li>
+<li><strong>הגיאומטריה והמפתח מגיעים ממסד היעד.</strong> עמודת ה-<code dir="ltr">ST_GEOMETRY</code> ומזהה השורה הרשום ב-Oracle; <code dir="ltr">geometry_columns</code> והמפתח הראשי (primary key) ב-PostgreSQL. טבלת PostgreSQL ללא מפתח ראשי זקוקה למפתח כזה (או לעמודת מספר שלם ייחודית) כדי להיטען היטב.</li>
+<li><strong>תרגום SQL מכסה תחביר נפוץ בלבד.</strong> מבנים הייחודיים ל-Oracle או ל-PostgreSQL נכשלים בשלב ה-Check עם פירוט הסיבה, וניתן לתקן אותם דרך <em>Edit...</em> (§20, §24).</li>
+<li><strong>העברת שכבת שאילתה ל-PostgreSQL</strong> דורשת שהשכבה נטענה לפחות פעם אחת בסשן הנוכחי כדי שה-SQL שלה ינותח. אחרת Check יציג <em>open it once first</em>.</li>
+<li><strong>רשימות ערכים (Value maps) שהועברו ל-PostgreSQL</strong> נשמרות כהעתקים של התיאורים, ואינן מתרעננות שם מתוך ה-geodatabase.</li>
+<li><strong>ערכי Domain</strong> (קודים ↔ תיאורים): רק השוואות פשוטות (<code dir="ltr">=</code>, <code dir="ltr">&lt;&gt;</code>, <code dir="ltr">IN</code>, <code dir="ltr">NOT IN</code> עם ערכים קבועים) מומרות; השוואות סדר, <code dir="ltr">LIKE</code> ומבנה <code dir="ltr">CASE "F" WHEN</code> המקוצר מדווחים ונשארים כפי שהם; חישובים, map tips, פעולות ופריסות הדפסה נשארים ללא דיווח (§26). התיאורים חייבים להישמר בדיוק כפי שהם מופיעים ב-XML של ה-geodatabase (רווחים, אותיות גדולות/קטנות).</li>
+<li><strong>שום דבר אינו נשמר</strong> עד לשמירת הפרויקט. <em>Undo</em> זמין עד לסגירת QGIS.</li>
+</ul>
+<h3 id="performance-and-db">ביצועים ומסד הנתונים<a class="anchor-link" href="#performance-and-db" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>סשנים:</strong> שכבה גדולה משתמשת בעד <em>Parallel sessions</em> (ברירת מחדל 4) סשנים של Oracle בזמן ציור. סשנים לא פעילים נשארים במאגר עד לסגירת QGIS (§8). הנמיכו ערך זה במסד נתונים משותף.</li>
+<li><strong>שכבות ענק:</strong> השתמשו בנראות תלוית קנה-מידה או בפישוט בצד הספק (§15). ציור מיליוני ישויות בפירוט מלא תמיד יעלה בזמן רשת.</li>
+<li><strong>סינון מרחבי</strong> משתמש באינדקס המעטפות. בדיקות גיאומטריה מדויקות מתבצעות ב-QGIS רק היכן שנדרש (Identify, בחירה).</li>
+<li><strong>פרטי הזדהות:</strong> סיסמה הכתובה בקובץ <code dir="ltr">connections.json</code> נשמרת כטקסט גלוי (§13). קבצי פרויקט שומרים את שם החיבור בלבד.</li>
+</ul>
+<hr />
+<h2 id="12-troubleshooting">12. פתרון תקלות<a class="anchor-link" href="#12-troubleshooting" aria-label="קישור לסעיף זה">#</a></h2>
+<ul>
+<li><strong>View → Panels → Log Messages → "ST_Geometry":</strong> מציג את החיבור והדרייבר שבשימוש, תוצאות זיהוי, עמודות שדולגו ואת ה-SQL המלא של כל שאילתה שנכשלה.</li>
+<li><strong>Run tests</strong> (לשונית General settings) מפיק שורות קוד קצרות ללא קואורדינטות או שמות, הבטוחות לשיתוף.</li>
+<li>אם משהו מתנהג שלא כמצופה לאחר עדכון, הגדירו <strong>Parallel sessions = 1</strong> (לשונית General settings). הגדרה זו עוברת לנתיב הקוד הפשוט ביותר של סשן יחיד. הדרייבר אינו בחירה מאז 1.7: Qt OCI מופעל אוטומטית כאשר <code dir="ltr">python-oracledb</code> אינו מצליח להתחבר.</li>
+<li><strong>שכבה ריקה או איטית לאחר פתיחה מחדש של פרויקט:</strong> בדקו ב-<em>Log Messages → ST_Geometry</em>. מסנן שכבר אינו תואם לטבלה (למשל עמודה ששמה שונה) יופיע כ-<code dir="ltr">invalid filter '…'</code>, או כשגיאת Oracle עם ה-SQL המלא. תקנו זאת דרך <em>Filter…</em>.</li>
+</ul>
+<h3 id="layer-source-format">פורמט מקור השכבה (מתקדם)<a class="anchor-link" href="#layer-source-format" aria-label="קישור לסעיף זה">#</a></h3>
+<div class="code-block" dir="ltr" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-text">stconn='MyOracleConn' table=&quot;OWNER&quot;.&quot;PARCELS&quot; (SHAPE) key='OBJECTID' type=MultiPolygonZ stcrs='EPSG:4326'
+   optional:  stforce2d='1'   stevw='1'   stgeomtype='polygon|line|point'   sql=&lt;Oracle WHERE clause&gt;
+</code></pre></div>
+<p>ב-Python: <code dir="ltr">QgsVectorLayer(source, "Parcels", "stgeometry")</code></p>
+<hr />
+<h2 id="13-spatial-plan-and-connections">13. תוכנית מרחבית לכל תצוגה וחיבורים עצמאיים<a class="anchor-link" href="#13-spatial-plan-and-connections" aria-label="קישור לסעיף זה">#</a></h2>
+<h3 id="index-or-scan">אינדקס או סריקה מלאה — נבחר מחדש בכל קריאת מפה<a class="anchor-link" href="#index-or-scan" aria-label="קישור לסעיף זה">#</a></h3>
+<p>בטבלה גדולה, אינדקס הרשת של ST (<code dir="ltr">sde.st_envintersects</code>) עולה סכום קבוע בקירוב <strong>לכל שורה מוחזרת</strong> (עשרות מיקרו-שניות). סריקה מלאה המשווה את עמודות המעטפת (<code dir="ltr">SHAPE.MINX … MAXY</code>) היא בעלת עלות קבועה התלויה בגודל הטבלה ולא בגודל התצוגה. בתצוגות המכילות מיליוני ישויות, הסריקה מנצחת; בתצוגות קטנות, האינדקס מנצח.</p>
+<p>לכן, בכל קריאת מפה התוסף מעריך את מספר השורות בתצוגה:</p>
+<p><code dir="ltr">estimate = (view ∩ data extent area / data extent area) × table rows (Oracle statistics)</code></p>
+<p>לאחר מכן הוא בוחר באחת משלוש תוכניות:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מצב</th>
+<th>תוכנית ביצוע</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>התצוגה מכילה את כל תיחום הנתונים</td>
+<td>ללא תנאי מרחבי כלל</td>
+</tr>
+<tr>
+<td>מספר השורות המוערך &gt; סף (Auto: 10% מהטבלה, ולפחות 50,000)</td>
+<td>סריקה רגילה עם תנאי מעטפת (<code dir="ltr">minx &lt;= :x2 AND maxx &gt;= :x1 …</code>)</td>
+</tr>
+<tr>
+<td>אחרת</td>
+<td>אינדקס רשת ST (<code dir="ltr">sde.st_envintersects</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p>כדי שחישוב זה יעבוד, התוסף זקוק ל-<strong>תיחום הנתונים המדויק</strong>. הטבלה <code dir="ltr">SDE.LAYERS</code> עשויה להחזיק תיחום גדול בהרבה מהנתונים בפועל. בעת הוספת שכבה, התוסף מריץ סריקה (<code dir="ltr">MIN/MAX</code> של עמודות המעטפת; וב-versioned view: שורות הבסיס שלא נערכו בתוספת השורות שנערכו) ושומר את התוצאה במקור השכבה (<code dir="ltr">stext=</code>). מכאן ואילך, גם <em>Zoom to layer</em> מדויק לחלוטין. מכיוון שהנתונים חיים, בכל פעם שהשכבה נפתחת (למשל בפרויקט שמור) היא מתחילה מיד עם התיחום השמור ומחשבת אותו מחדש ברקע (משימת QGIS שקטה, אחת לטבלה תוך שתי דקות); התיחום החדש מחליף את הישן כשהוא מוכן.</p>
+<p>בעת הוספת שכבה, המפתח שזוהה, סוג הגיאומטריה, ה-CRS והתיחום נכתבים למקור השכבה. פרויקטים שמורים נפתחים מחדש <strong>ללא שאילתות זיהוי</strong>.</p>
+<h3 id="standalone-connections">חיבורים עצמאיים: <code dir="ltr">connections.json</code><a class="anchor-link" href="#standalone-connections" aria-label="קישור לסעיף זה">#</a></h3>
+<p>התוסף אינו מחייב עוד חיבור Oracle מובנה של QGIS. מלאו את <code dir="ltr">connections.json</code> בתיקיית התוסף (קובץ ה-zip כולל תבנית מוכנה). כדי לשמור על ההגדרות בעת התקנה מחדש של התוסף, שמרו את הקובץ בשם <code dir="ltr">st_geometry_connections.json</code> בתיקיית הפרופיל של QGIS; עותק זה מקבל עדיפות:</p>
+<div class="code-block" dir="ltr" data-lang="json"><div class="code-header"><span class="code-lang">JSON</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-json">{
+  &quot;connections&quot;: [
+    { &quot;name&quot;: &quot;GIS production&quot;, &quot;host&quot;: &quot;db-server&quot;, &quot;port&quot;: 1521, &quot;service_name&quot;: &quot;ORCL&quot;,
+      &quot;username&quot;: &quot;gis_reader&quot;, &quot;password&quot;: &quot;&quot;, &quot;schemas&quot;: [&quot;GIS_OWNER&quot;] }
+  ]
+}
+</code></pre></div>
+<ul>
+<li><strong>היכן התוסף מחפש את הקובץ</strong> (הראשון שנמצא קובע):
+  1. הנתיב במשתנה הסביבה <code dir="ltr">ST_GEOMETRY_CONFIG</code>
+  2. <code dir="ltr">connections.json</code> בתיקיית התוסף
+  3. <code dir="ltr">st_geometry_connections.json</code> בתיקיית הפרופיל של QGIS (שורד התקנה מחדש של התוסף)</li>
+<li>במקום <code dir="ltr">host</code>/<code dir="ltr">port</code>/<code dir="ltr">service_name</code>, ניתן לציין <code dir="ltr">dsn</code> (כינוי TNS או מחרוזת חיבור מלאה).</li>
+<li><code dir="ltr">schemas</code> (אופציונלי) מגביל את רשימת הטבלאות לסכמות אלו בלבד.</li>
+<li><strong>פרטי הזדהות:</strong> אם <code dir="ltr">username</code> או <code dir="ltr">password</code> ריקים, המשתמש יתבקש להזין אותם פעם אחת בהפעלת QGIS. שכבות שומרות רק את <em>שם</em> החיבור (<code dir="ltr">stcfg='GIS production'</code>), לעולם לא את הסיסמה, כך שקבצי הפרויקט אינם מכילים פרטי גישה.</li>
+<li><strong>אבטחה:</strong> סיסמה הכתובה בקובץ היא טקסט גלוי הקריא לכל מי שיש לו גישה לקובץ. העדיפו להשאיר את הסיסמה ריקה (תתבקשו להזין אותה פעם אחת בסשן), או להשתמש בחשבון קריאה בלבד (read-only) המוגבל לסכמות הנדרשות.</li>
+</ul>
+<h3 id="timing-log">לוג תזמון (Timing log)<a class="anchor-link" href="#timing-log" aria-label="קישור לסעיף זה">#</a></h3>
+<p>כבוי כברירת מחדל ואינו מופיע בדיאלוג מאז גרסה 1.7. כאשר הוא מופעל, כל קריאת מפה כותבת שתי שורות ל-<em>Log Messages → ST_Geometry</em>:</p>
+<ul>
+<li>שורת <code dir="ltr">start</code> עם התוכנית שנבחרה (<code dir="ltr">spatial=index|scan|none</code>);</li>
+<li>שורת סיום עם <code dir="ltr">rows</code>, <code dir="ltr">wait_db</code> (זמן Oracle ורשת), <code dir="ltr">build</code> (עיבוד ב-Python), <code dir="ltr">qgis</code> (זמן ציור) ו-<code dir="ltr">total</code>.</li>
+</ul>
+<hr />
+<h2 id="14-local-decoder">14. מפענח מקומי עבור שדה ה-POINTS של Esri<a class="anchor-link" href="#14-local-decoder" aria-label="קישור לסעיף זה">#</a></h2>
+<p>מדידות הראו ש-<strong>ההמרה לכל שורה בצד השרת</strong> (<code dir="ltr">sde.st_asbinary</code>, הרצה בתהליך החיצוני של Esri) הייתה אחד מצווארי הבקבוק המרכזיים. התוסף מסוגל לדלג על המרה זו: הוא קורא את הבייטים השמורים בעמודת <code dir="ltr">POINTS</code> ומפענח אותם ב-Python על המחשב שלכם.</p>
+<h3 id="points-format">הפורמט (פוענח בהנדסה לאחור מדוגמאות סינתטיות, ללא נתונים אמיתיים)<a class="anchor-link" href="#points-format" aria-label="קישור לסעיף זה">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>חלק</th>
+<th>תוכן</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>בייטים 0–7</td>
+<td>כותרת (אורך המטען, דגלים). אינה נדרשת לפענוח.</td>
+</tr>
+<tr>
+<td>בייטים 8…</td>
+<td>זרם של מספרים שלמים מסומנים באורך משתנה (variable-length signed integers). <strong>בייט ראשון:</strong> <code dir="ltr">0x80</code> = בייטים נוספים בהמשך, <code dir="ltr">0x40</code> = שלילי, 6 הביטים הנמוכים = ערך. <strong>בייטים הבאים:</strong> <code dir="ltr">0x80</code> = המשך, 7 הביטים הנמוכים = ערך.</td>
+</tr>
+<tr>
+<td>קודקודים (Vertices)</td>
+<td>הקודקוד הראשון הוא מוחלט (absolute). כל קודקוד עוקב הוא <strong>ההפרש מהקודקוד הקודם</strong>, והשרשרת נמשכת ברציפות על פני טבעות וחלקים.</td>
+</tr>
+<tr>
+<td>קואורדינטות</td>
+<td><code dir="ltr">x = value / XYUNITS + FALSEX</code>, <code dir="ltr">y = value / XYUNITS + FALSEY</code>. הפרמטרים נלקחים מתוך <code dir="ltr">SDE.ST_SPATIAL_REFERENCES</code>.</td>
+</tr>
+<tr>
+<td>ציר Z</td>
+<td>מופיע לאחר ערכי ה-X/Y. הפריסה המדויקת מזוהה לכל שכבה בנפרד.</td>
+</tr>
+<tr>
+<td>טבעות פוליגון</td>
+<td><strong>ללא סמני טבעת.</strong> טבעת מסתיימת בנקודה שבה היא חוזרת לנקודת ההתחלה שלה (השוואת מספרים שלמים מדויקת). טבעות בתוך טבעת קודמת הופכות לחורים שלה; טבעות מחוצה לה מתחילות חלק חדש (<code dir="ltr">MultiPolygon</code>).</td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="decoder-safety">בטיחות: המפענח לעולם אינו מנחש בשקט<a class="anchor-link" href="#decoder-safety" aria-label="קישור לסעיף זה">#</a></h3>
+<p><strong>בדיקת מעטפת (Envelope check) על כל שורה.</strong> Esri מאחסנת את תיחום הצורה (<code dir="ltr">MINX … MAXY</code>) לצד ה-<code dir="ltr">POINTS</code> שלה. כל גיאומטריה המפוענחת מקומית, באצווה או לשורה בודדת, חייבת לשחזר את התיחום הזה (במגבלות רשת הקואורדינטות). אם היא אינה תואמת (למשל שורת טבלת עריכה שנכתבה בצורה שונה), השורה מומרת על ידי Esri בשרת במקום זאת. לכן, צורה שפוענחה באופן שגוי לעולם אינה יכולה להיות מצוירת במקום הלא נכון. עלות הבדיקה: כ-0.3 מיקרו-שניות לישות.</p>
+<ol>
+<li><strong>אימות בעת טעינת השכבה.</strong> עבור כל שכבה, 300 שורות מפוענחות מקומית <em>וגם</em> מומרות על ידי Esri (<code dir="ltr">sde.st_asbinary</code>), ולאחר מכן מושוות קודקוד אחר קודקוד: אותם חלקים, אותן טבעות, אותן קואורדינטות ברזולוציית הרשת. כיוון הטבעת מתעלמים ממנו, כיוון שאינו משנה ל-QGIS.
+   - המפענח מופעל רק עבור סוגי הצורות (קודי <code dir="ltr">entity</code>) שכל שורות המדגם שלהם תאמו <strong>במלואן</strong>.
+   - פריסת ה-Z נבחרת באותו אופן. אם לא ניתן לאמת את Z אך ניתן לאמת את X/Y, המפענח משמש רק לשכבות שבהן מסומן <strong>Force 2D</strong>.</li>
+<li><strong>סוגי צורות שלא אומתו נשלחים ל-Esri.</strong> שאילתת ה-SQL מבקשת מ-Oracle להמיר רק שורות אלו:
+   <code dir="ltr">CASE WHEN SHAPE.entity IN (&lt;verified&gt;) THEN NULL ELSE sde.st_asbinary(SHAPE) END</code></li>
+<li><strong>גיבוי ברמת השורה הבודדת.</strong> אם שורה בודדת אינה מפוענחת נקי (מספר ערכים לא צפוי, טבעת לא סגורה), היא נשלפת פעם אחת מ-Esri לפי ה-<code dir="ltr">OBJECTID</code> שלה. עבור פוליגונים מרובי-טבעות, גם השטח המפוענח נבדק מול שדה ה-<code dir="ltr">AREA</code> השמור של Esri.</li>
+<li><strong>סטטוס</strong> נכתב ל-<em>Log Messages → ST_Geometry</em> בעת טעינת השכבה (<code dir="ltr">local decoder ON entities=[8] … verified 300/300 rows</code> או הסיבה שהוא כבוי). כל שורת תזמון מציגה <code dir="ltr">decoder=local|server</code> ו-<code dir="ltr">fallback=&lt;rows sent to Esri&gt;</code>.</li>
+</ol>
+<h3 id="decoder-settings">הגדרות<a class="anchor-link" href="#decoder-settings" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li>תמיד במצב <em>local decoder where verified</em> (מאז 1.7 אינו בחירת משתמש): צורות שהמפענח אינו יכול לאמת עדיין נשלחות ל-<code dir="ltr">st_asbinary</code> של Esri.</li>
+</ul>
+<h3 id="decoder-refinements">שיפורים נוספים<a class="anchor-link" href="#decoder-refinements" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>אימות חד-פעמי, לא בכל פתיחה.</strong> בעת הוספת שכבה, הגדרות המפענח המאומתות ופרמטרי מערכת הייחוס המרחבית נשמרים במקור השכבה (<code dir="ltr">stdec=</code>). כך גם טווח ה-<code dir="ltr">OBJECTID</code> המשמש לפיצול קריאות (<code dir="ltr">stkeys=</code>). פתיחה מחדש של פרויקט אינה מריצה אימות ואינה מריצה שאילתות על מערכת הייחוס או טווחי מפתחות. ההגנה נותרת זהה: רק סוגי צורות מאומתים מפוענחים מקומית, וכל שורה שאינה מפוענחת נקי עדיין עוברת ל-Esri. כדי לאמת מחדש (למשל לאחר שינוי Force 2D), הוסיפו את השכבה מחדש.</li>
+<li><strong>המפענח כותב ישירות את סוג ה-Multi של השכבה</strong> (<code dir="ltr">MultiPolygon(Z)</code>, <code dir="ltr">MultiPoint(Z)</code>, <code dir="ltr">MultiLineString(Z)</code>), כך שישויות אינן זקוקות להמרת סוג לאחר מכן.</li>
+<li><strong>לולאות פנימיות מהירות יותר:</strong> פענוח מספרים שלמים מבוסס-איטרטור; פיצול טבעות לפי סגירת מספרים שלמים ללא יצירת tuple לכל קודקוד; שינוי קנה-מידה באמצעות הכפלה בהופכי המחושב מראש; ושילוב X/Y(/Z) באמצעות הקצאת פרוסות מערך (array slice assignment).</li>
+</ul>
+<hr />
+<h2 id="15-provider-simplification">15. פישוט בצד הספק (תצוגה מקדימה מהירה) בתוך השכבה החיה היחידה<a class="anchor-link" href="#15-provider-simplification" aria-label="קישור לסעיף זה">#</a></h2>
+<p><strong>המטרה:</strong> שכבה חיה אחת שנשארת מהירה גם כאשר מיליוני ישויות נמצאות בתצוגה, ללא שכבה שנייה וללא מטמון (cache).</p>
+<p><strong>כיצד זה עובד:</strong> כאשר QGIS מציירת שכבה עם <em>Simplify geometry</em> פעיל, הבקשה שלה נושאת את סף הפישוט ביחידות מפה (פיקסלי סף × גודל פיקסל אחד). התוסף שומר על <strong>שאילתה אחת</strong> (הסינון המרחבי רץ פעם אחת), אך עמודות הגיאומטריה תלויות במעטפת השמורה של כל ישות:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>ישות</th>
+<th>מה Oracle מחזירה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>גדולה</strong> (מעטפת ≥ תא)</td>
+<td>גיאומטריה מלאה (מפענח מקומי / Esri)</td>
+</tr>
+<tr>
+<td><strong>תת-תאית (Sub-cell)</strong> (מעטפת &lt; תא)</td>
+<td>רק את המזהה, מאפייני הסגנון ואת התא שלה (<code dir="ltr">FLOOR(minx/cell), FLOOR(miny/cell)</code>). <strong>ללא בייטים של גיאומטריה, ללא המרת Esri וללא פענוח.</strong></td>
+</tr>
+</tbody>
+</table></div>
+<p>במחשב שלכם, ישויות תת-תאיות בעלות <strong>אותו תא ואותם ערכי סגנון ממוזגות</strong>, ורק הראשונה מצוירת. כל תא ממוזג מצויר כ-<strong>ריבוע בגודל תא אחד</strong> (או כנקודה / קו קצר עבור שכבות נקודות וקווים). ישות הקטנה מפיקסל ממילא אינה יכולה להיראות שונה מפיקסל, כך שהמפה נראית זהה. מספר השורות המוחזרות תלוי ב-<strong>גודל המסך</strong>, ולא בגודל הטבלה.</p>
+<p><strong>מדויק בכל מקום אחר.</strong> כלי Identify, בחירה, טבלת מאפיינים, ייצוא, עיבוד (processing) ותוויות משתמשים כולם בבקשות ללא מידע הפיקסלים. הם תמיד מקבלים גיאומטריות אמיתיות וספירות ישויות אמיתיות.</p>
+<p><strong>תופעות לוואי בקני-מידה קטנים שכדאי להכיר:</strong>
+- ישות <em>נבחרת</em> הקטנה מפיקסל עשויה שלא להיות מודגשת, מכיוון שהפיקסל שלה עשוי להיות מיוצג על ידי מזהה של שכן.
+- סגנונות המבוססים על גיאומטריה (למשל צביעה לפי <code dir="ltr">$area</code>, מחוללי גיאומטריה) רואים את ריבוע הפיקסל עבור ישויות תת-פיקסליות.
+- תוויות על ישויות תת-פיקסליות ממוקמות על ריבוע הפיקסל (בדרך כלל מוסתרות ממילא על ידי מנגנון מניעת התנגשות תוויות).</p>
+<p><strong>שליטה: הגדרת השכבה המובנית של QGIS</strong> (גרסה 1.7; ללא הגדרת תוסף) — <em>Layer Properties → Rendering → Simplify geometry</em>:
+- <strong>Simplify on provider side if possible</strong> — מסומן: ישויות מתחת לסף אינן נשלפות (סעיף זה); לא מסומן: כל צורה נשלפת ו-QGIS מפשטת במחשב שלכם כמו בכל ספק נתונים. התוסף מסמן אפשרות זו <strong>פעם אחת</strong> עבור כל שכבת ST Geometry הנכנסת לפרויקט (מסומן בפרויקט, כך שאם תבטלו את הסימון, הבחירה תישמר).
+- <strong>Simplification threshold</strong> (פיקסלים, ברירת מחדל 1) — גודל התא. ערך גבוה יותר = מהיר יותר אך גס יותר בהתרחקות.
+- <strong>Maximum scale at which the layer should be simplified</strong> — בהתקרבות מעבר לקנה-מידה זה, QGIS אינה מבקשת פישוט וכל צורה נקראת במלואה.
+- <strong>Simplification algorithm</strong> — אלגוריתם הפישוט של QGIS עצמה; התוסף רק מחליט אילו צורות נשלפות.
+- ביטול הסימון של <em>Simplify geometry</em>: ללא פישוט כלל.</p>
+<p>לוג התזמון מציג <code dir="ltr">provider-simplify threshold=&lt;N&gt;px cell=&lt;cell size&gt;</code> בשורת ההתחלה ו-<code dir="ltr">cells=&lt;merged rows&gt;</code> בשורת הסיום.</p>
+<hr />
+<h2 id="16-shapes-supported">16. צורות נתמכות (נבדקו ב-QGIS 4.2.3)<a class="anchor-link" href="#16-shapes-supported" aria-label="קישור לסעיף זה">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>צורה</th>
+<th>נתמך</th>
+<th>הערות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>פוליגון עם חור אחד או יותר</td>
+<td>✅</td>
+<td>החורים נשארים ריקים. נבדק: חור 1, 2 חורים.</td>
+</tr>
+<tr>
+<td>פוליגון מרובה-חלקים (Multipart)</td>
+<td>✅</td>
+<td>כל טבעת חיצונית הופכת לחלק משלה. נבדק: 2 חלקים עם חור באחד מהם.</td>
+</tr>
+<tr>
+<td>אי בתוך חור</td>
+<td>✅</td>
+<td>הופך לחלק נפרד, בדומה לפלט של Esri עצמה.</td>
+</tr>
+<tr>
+<td>קווים, קווים מרובי-חלקים, נקודות, נקודות מרובות</td>
+<td>✅</td>
+<td>כל סוג מפוענח מקומית רק אם האימות עובר; אחרת Esri ממירה אותו.</td>
+</tr>
+<tr>
+<td><strong>קשתות / עקומות אמיתיות</strong></td>
+<td>✅ (אופציונלי)</td>
+<td>ראו §17. מוצגת הצורה המרובת-נקודות (densified) של ArcGIS.</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>שיטת הבדיקה:</strong> טבלה סינתטית (3,000 ישויות: מבנים, חלקות, חורים, multipart, אי-בתוך-חור, ערכי Z) המקודדת בפורמט <code dir="ltr">POINTS</code> של Esri הוגשה על ידי שרת Oracle מדומה למנוע QGIS 4.2.3 האמיתי. התוצאות הושוו לגיאומטריית הייחוס: חלקים, חורים וקואורדינטות תאמו עם 0 אי-התאמות.</p>
+<hr />
+<h2 id="17-arcs">17. קשתות (Arcs)<a class="anchor-link" href="#17-arcs" aria-label="קישור לסעיף זה">#</a></h2>
+<p>Esri מאחסנת כל צורה כאשר הקשתות שלה כבר מומרות למקטעים קצרים (segments); זה מה ש-ArcGIS מצייר וזה מה שהתוסף מצייר. מאז גרסה 1.7 התוסף אינו קורא עוד את עמודת העקומות הנפרדת (<code dir="ltr">SE_ANNO_CAD_DATA</code> / <code dir="ltr">GDB_GEOMATTR_DATA</code>) ואין לו הגדרות קשתות — דרך ציור אחת, זהה ל-ArcGIS, ללא צורך בהגדרה. שכבות שנשמרו עם קשתות בגרסה ישנה יותר נפתחות עם צורת Esri (הפרמטרים <code dir="ltr">starcs=</code> / <code dir="ltr">stcurve=</code> מושמטים מהמקור).</p>
+<hr />
+<h2 id="18-profiled-optimisation">18. אופטימיזציית ביצועים מבוססת פרופיל (QGIS 4.2.3)<a class="anchor-link" href="#18-profiled-optimisation" aria-label="קישור לסעיף זה">#</a></h2>
+<p>בוצע ניתוח ביצועים (profiling) באמצעות <code dir="ltr">cProfile</code> על 20,000 ישויות בתוך QGIS 4.2.3. כל שינוי נבדק מול ההתנהגות הקודמת.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>שינוי</th>
+<th>השפעה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>פענוח אצווה (Batch decoding) עם numpy.</strong> השורות נצרכות 1,000 בכל פעם. שדות ה-<code dir="ltr">POINTS</code> של אצווה שלמה מפוענחים במעבר אחד (פענוח מספרים שלמים, סימנים, סכומי הפרשים, שינוי קנה-מידה, בדיקות סגירת טבעת), וכל ישות רק מקבלת פרוסת בייטים ומועברת ל-QGIS.</td>
+<td>פענוח מקומי <strong>מהיר פי ~2.5</strong> (≈9 מיקרו-שניות לעומת 23 מיקרו-שניות לישות). נבדק כזהה ברמת הבייט (byte-identical) למפענח הבודד על 24,000 ישויות אקראיות: 2D/3D, כל ארבע פריסות ה-Z, נקודות, קווים, פוליגונים ושורות קטועות. <strong>0 הבדלים.</strong></td>
+</tr>
+<tr>
+<td>שורות שהאצווה אינה יכולה לטפל בהן (פוליגונים מרובי-טבעות, שורות קטועות או מעורבות 2D/3D)</td>
+<td>עוברות לנתיב הפענוח הפרטני הבלתי-משתנה</td>
+</tr>
+<tr>
+<td>נתוני WKB גולמיים מועברים ל-QGIS ישירות (ללא מעטפת <code dir="ltr">QByteArray</code>)</td>
+<td>חיסכון של 0.8 מיקרו-שניות לישות</td>
+</tr>
+<tr>
+<td>תאי פיקסל בתצוגה מקדימה נכתבים ישירות כ-WKB בסוג השכבה</td>
+<td><strong>מהיר פי 2.2</strong> לתא, גיאומטריה זהה</td>
+</tr>
+<tr>
+<td>חוסר בספריית <code dir="ltr">numpy</code></td>
+<td>חזרה אוטומטית לפענוח פרטני לכל ישות</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>תוצאה:</strong> התוסף יחד עם QGIS עולים כ-<strong>9 מיקרו-שניות לישות עם גיאומטריה</strong> וכ-5.6 מיקרו-שניות לקריאת מאפיינים בלבד. השורות מועברות באצוות שלמות (ללא קריאת Python לכל שורה); כל גיאומטריה בינארית היא כותרת ארוזה ב-<code dir="ltr">struct</code> בתוספת פרוסה אחת ממאגר הקואורדינטות. כל חבילות הבדיקה עוברות בהצלחה: 36/36 בדיקות פונקציונליות ו-14/14 בדיקות עקומות אמיתיות.</p>
+<hr />
+<h2 id="19-polygons-as-lines-or-points">19. טעינת פוליגונים כקווים או כנקודות<a class="anchor-link" href="#19-polygons-as-lines-or-points" aria-label="קישור לסעיף זה">#</a></h2>
+<p>בדיאלוג הוספת שכבה ← <strong>Load polygons as</strong> (לטבלאות פוליגונים בלבד):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מצב</th>
+<th>גיאומטריה לכל ישות</th>
+<th>סוג שכבה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Polygons (ברירת מחדל)</td>
+<td>כפי שמאוחסן</td>
+<td><code dir="ltr">MultiPolygon(Z)</code></td>
+</tr>
+<tr>
+<td><strong>Lines</strong></td>
+<td>גבול הפוליגון: כל טבעת (חיצונית וחורים) הופכת לקו</td>
+<td><code dir="ltr">MultiLineString(Z)</code></td>
+</tr>
+<tr>
+<td><strong>Points</strong></td>
+<td><strong>מרכז הכובד (centroid)</strong>. אם מרכז הכובד נופל מחוץ לפוליגון (צורות U/L, ישויות מרובות-חלקים), נעשה שימוש ב-<em>point on surface</em> של QGIS — נקודה המובטחת לשבת בתוך הפוליגון. ערך ה-Z נלקח מהפוליגון.</td>
+<td><code dir="ltr">Point(Z)</code></td>
+</tr>
+</tbody>
+</table></div>
+<ul>
+<li><strong>ברמת השכבה, לא גלובלי.</strong> המצב נשמר במקור השכבה (<code dir="ltr">stgeomas='boundary'</code> או <code dir="ltr">'point'</code>), כך שניתן להוסיף את אותה טבלה מספר פעמים — למשל כפוליגונים וכנקודות מתויגות.</li>
+<li><strong>היכן מתבצעת ההמרה.</strong> ההמרה רצה במחשב שלכם מיד לאחר פענוח הגיאומטריה, כך שכלי Identify, בחירה ומדידת מרחקים פועלים על הקווים או הנקודות. הסינון המרחבי עדיין משתמש במעטפת הפוליגון, שתמיד מכילה את גבולו ואת הנקודה הפנימית שלו. במצב תצוגה מקדימה מהירה, תאי פיקסל ממוזגים מצוירים כנקודות או קווים קצרים בהתאם לסוג השכבה.</li>
+<li><strong>מאפיינים ומזהי ישויות</strong> נשארים ללא שינוי.</li>
+</ul>
+<hr />
+<h2 id="20-dialog-and-defaults">20. הדיאלוג (1.7) וברירות המחדל<a class="anchor-link" href="#20-dialog-and-defaults" aria-label="קישור לסעיף זה">#</a></h2>
+<p><em>Add ST_Geometry Layer(s)…</em> פותח חלון אחד עם בחירת החיבור למעלה ושלוש לשוניות. רשימת החיבורים מציגה כל חיבור מתוך <code dir="ltr">connections.json</code> (מסומן <code dir="ltr">[connections.json]</code>) ולאחר מכן את חיבורי ה-Oracle של QGIS; החלון נפתח על החיבור שבו השתמשתם בפעם האחרונה. כל שכבה שומרת את החיבור שלה, כך שפרויקט יכול לשלב מספר חיבורים.</p>
+<p><strong>לשונית Layers</strong> — <em>List tables</em>, חיפוש, רשימת הטבלאות, <em>Query layer</em> ו-<em>Add selected</em>.</p>
+<p>הכפתור <em>Query layer</em> מוסיף שכבה המוגדרת על ידי שאילתת Oracle SQL משלכם, בדומה לשכבת שאילתת SQL של QGIS: היא מכילה <strong>בדיוק את העמודות והרשומות שה-SQL מחזיר</strong> — עמודות, <code dir="ltr">WHERE</code>, <code dir="ltr">GROUP BY / HAVING</code>, <code dir="ltr">ORDER BY</code>, פונקציות, צירופים (joins) עם טבלאות אחרות ובדיקות מרחביות של Esri (<code dir="ltr">sde.st_intersects</code> וכו'). לחיצה ימנית על השכבה ← <strong>Edit query...</strong> משנה את ה-SQL במקום (השם והסגנון נשמרים; שאילתה שגויה מציגה את הודעת השגיאה של Oracle והשכבה נשארת כפי שהייתה). העורך מציע השלמה אוטומטית של טבלאות, עמודות של טבלה לאחר כינוי ונקודה (<code dir="ltr">t.</code>), פונקציות Esri לאחר <code dir="ltr">sde.</code> והחלקים השמורים של צורה לאחר <code dir="ltr">SHAPE.</code> (<code dir="ltr">len</code>, <code dir="ltr">area</code> וכו'); הקשה על <code dir="ltr">Ctrl+Space</code> מציגה אותם בכל עת.</p>
+<p>הדרך המהירה ביותר לתת לכל כביש שעובר את תנאי ה-<code dir="ltr">WHERE</code> את האורך הכולל של כל הכבישים בעלי אותו שם (ביחידות השכבה, מעלות עבור <code dir="ltr">EPSG:4326</code>):</p>
+<div class="code-block" dir="ltr" data-lang="sql"><div class="code-header"><span class="code-lang">SQL</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-sql">SELECT t.NAME,
+       SUM(t.SHAPE.len) AS TOTAL_LEN
+FROM &quot;GIS&quot;.&quot;ROADS_EVW&quot; t
+WHERE t.NAME IS NOT NULL
+GROUP BY t.NAME
+</code></pre></div>
+<p>השכבה תכיל: <code dir="ltr">OBJECTID</code>, <code dir="ltr">NAME</code>, <code dir="ltr">TOTAL_LEN</code>. Oracle שולחת שורה אחת לכל שם (ללא מיון, בניגוד ל-<code dir="ltr">OVER (PARTITION BY ...)</code>); כל כביש מצורף לשורה של השם שלו. עבור SQL על טבלת השכבה עצמה, פסוקית ה-<code dir="ltr">WHERE</code> שלה קובעת גם אילו כבישים נכללים בשכבה ונשלחת עם כל קריאה, כך שכבישים שהושמטו אינם נשלפים לעולם.</p>
+<p>כיצד השכבה נקראת:</p>
+<ul>
+<li><strong>מצב מהיר (Fast)</strong> — ה-SQL מחזיר את מפתח הטבלה (<code dir="ltr">OBJECTID</code>) או עמודות טבלה לצירוף (join), וללא צורה מחושבת. השאילתה רצה <strong>פעם אחת</strong> (בטעינת השכבה, בריענון וב-<code dir="ltr">Edit query</code>); שורותיה נשמרות לפי המפתח או עמודות הצירוף. הצורות ועמודות הטבלה מגיעות מהקורא הרגיל של התוסף (אינדקס מרחבי, סשנים מקביליים, מפענח מקומי) ורק רשומות ה-SQL מוצגות. תנאי <code dir="ltr">WHERE</code> על טבלה בודדת נשלח עם כל קריאה; עם עד 5,000 מפתחות (למשל מבנים הנחתכים עם אתרים) רק מפתחות אלו נקראים. ניתן להשתמש בעמודות ה-SQL עצמן ב-<strong>Filter</strong> של השכבה (למשל <code dir="ltr">"TOTAL_LEN" &gt; 1000</code>): מכיוון שלטבלה אין עמודה כזו, המסנן מפוצל בתנאי ה-<code dir="ltr">AND</code> העליונים שלו — חלקים על עמודות טבלה נשלחים ל-Oracle, חלקים על עמודות SQL מסננים את השורות השמורות פעם אחת בזיכרון (בתחביר ביטויי QGIS; ולאחר מכן נקראים רק המפתחות הנותרים), וחלק המשתמש בשניהם (למשל עם <code dir="ltr">OR</code>) נבדק על כל ישות. העמודות מקבלות טיפוסי נתונים כמו עמודות Oracle, כך שביטויים, תוויות ותכונות מוגדרות-נתונים פועלים עליהן. בשימוש ב-<code dir="ltr">GROUP BY</code>, עמודות טבלה שנבחרו אך לא קובצו (למשל <code dir="ltr">t.TYPE</code> לצד <code dir="ltr">SUM(t.SHAPE.len) ... GROUP BY t.NAME</code>, ש-Oracle דוחה עם <code dir="ltr">ORA-00979</code>) הן עמודות של כל ישות: התוסף משמיט אותן מה-SQL שהוא שולח וקורא אותן יחד עם הישות. <strong>חוקי סגנון על עמודות SQL הם מהירים</strong>: חוק כגון <code dir="ltr">CASE WHEN @map_scale &gt; 8000 THEN L &gt; 0.8 ... END</code> נבדק פעם אחת לכל שורת SQL (לכל שם) בקנה-המידה הנוכחי; רק הישויות של השמות שעברו נקראות (עד 5,000 שמות: רשימת <code dir="ltr">IN</code> הנשלחת ל-Oracle; מעבר לכך: השאר מושמטות לפני פענוח צורותיהן).</li>
+</ul>
+<p><code dir="ltr">sql
+  SELECT b.OBJECTID, s.SITE_NAME
+  FROM "GIS"."BLDG_EVW" b, "GIS"."SITES" s
+  WHERE sde.st_intersects(b.SHAPE, s.SHAPE) = 1</code>
+* <strong>צורות מחושבות (Computed shapes)</strong> — ה-SQL מחזיר צורה שהוא מחשב (<code dir="ltr">sde.st_buffer</code>, <code dir="ltr">st_intersection</code> וכו') או ללא מפתח: השאילתה רצה פעם אחת, Esri ממירה את הצורות (<code dir="ltr">sde.st_asbinary</code>) והישויות נשמרות בזיכרון. מזהה הישות הוא המפתח כאשר ה-SQL מחזיר אותו עם ערכים ייחודיים, ואחרת מספר השורה.</p>
+<p>המאפיינים <code dir="ltr">t.SHAPE.len</code> / <code dir="ltr">t.SHAPE.area</code> הם האורך והשטח ש-Esri שומרת עם כל צורה, כך שלא רצה פונקציית Esri לכל שורה. ערכים שנשמרו מה-SQL אינם עולים דבר בעת ציור, סינון או תיוג — בניגוד לשדה וירטואלי עם צבירה (aggregate), שאותו QGIS מחשבת מחדש בכל ציור. השכבה נקראת <em>TABLE query</em> וה-SQL נשמר בפרויקט (<code dir="ltr">stquery=</code>, מקודד ב-base64). בקונסולת ה-Python: <code dir="ltr">iface.activeLayer().reload()</code> מריץ את ה-SQL מחדש. ספירת הישויות מתבצעת על ידי Oracle: <code dir="ltr">COUNT(*)</code> עם ה-<code dir="ltr">WHERE</code> של השאילתה עבור SQL על טבלה אחת ללא <code dir="ltr">HAVING</code>, ואחרת עם ה-SQL כתת-שאילתה — לא נשלחות שורות, כך שהספירה נשארת מהירה גם על מיליוני ישויות.</p>
+<p>האפשרויות הבאות מקובעות לכל שכבה בעת הוספתה:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>אפשרות</th>
+<th>ברירת מחדל</th>
+<th>הסבר</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Force 2D</td>
+<td><strong>מסומן (Ticked)</strong></td>
+<td>גיאומטריות קטנות יותר; המפענח אינו נדרש לאמת את ציר Z</td>
+</tr>
+<tr>
+<td>Polygons as</td>
+<td>Polygons</td>
+<td>קווים (גבולות) או נקודות (מרכז כובד פנימי); לטבלאות פוליגונים בלבד, מתעלמים בשאר</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>לשונית General settings</strong> — נשמרת בפרופיל ה-QGIS שלכם וחלה <strong>מיד על כל שכבת ST Geometry בפרויקט</strong> (הן מצוירות מחדש):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>אפשרות</th>
+<th>המהיר ביותר / ברירת מחדל</th>
+<th>סיבה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parallel sessions</td>
+<td><strong>4</strong></td>
+<td>קריאות גדולות מפוצלות לרצועות תצוגה (תוכנית אינדקס) או לטווחי <code dir="ltr">OBJECTID</code> (סריקה).</td>
+</tr>
+<tr>
+<td>Plain scan above</td>
+<td><strong>10%</strong> מהטבלה (לפחות 50,000 שורות)</td>
+<td>נקודת איזון מדודה: אינדקס ST עולה ~70 מיקרו-שניות לשורה בתצוגה, וסריקת מעטפת מלאה ~7 מיקרו-שניות לשורה בטבלה.</td>
+</tr>
+</tbody>
+</table></div>
+<p>פישוט (Simplification) הוא הגדרת השכבה המובנית של QGIS (<em>Layer Properties → Rendering → Simplify on provider side</em>, סעיף 15).</p>
+<p>שני כפתורים: <em>Restore defaults</em> מאפס את מספר הסשנים המקביליים ואת סף הסריקה לברירות המחדל (הערכים המהירים ביותר) ומסיר הגדרות של גרסאות קודמות; <em>Run tests</em> בודק את הטבלה שנבחרה בלשונית Layers (סעיף 23).</p>
+<p><strong>לשונית Change source</strong> — מעבירה את שכבות הפרויקט מחיבור אחד לאחר, למשל ממסד פיתוח (dev) למסד ייצור (production).
+- <em>Source DB</em>: החיבורים שבהם משתמשות שכבות הפרויקט, עם מספר השכבות לכל חיבור.
+- <em>Source scheme</em>: הסכמות של שכבות אלו (עם מספרן) — רק השכבות של הסכמה שנבחרה מוצגות, כל אחת עם תיבת סימון, <strong>כולן מסומנות</strong>; בטלו סימון של שכבות שברצונכם להשאיר במקומן (<em>Select / Clear all</em>).
+- <em>Target DB</em>: כל חיבור זמין.
+- <em>Target scheme</em>: נקרא ממסד היעד (סכמות עם טבלאות <code dir="ltr">ST_GEOMETRY</code> / PostGIS), כברירת מחדל זהה לשם סכמת המקור (באותיות גדולות/קטנות של היעד); בחירה בסכמה אחרת משנה בבת אחת את שם כל טבלאות היעד — כולל אלו שהוקלדו ידנית — ובתוך ה-SQL של שכבות שאילתה (לעולם לא בתוך טקסט במירכאות).</p>
+<p>הטבלה כוללת שש עמודות: <strong>Layer, Source table, Source filter, Target table, Target filter, Result</strong>. העמודות <em>Target table</em> ו-<em>Target filter</em> מתמלאות <strong>מיד</strong> (תצוגה מקדימה: קריאות קטלוג בלבד, דבר אינו מופעל) ומתעדכנות בכל בחירה — מסד וסכמת יעד, תרגום Oracle ↔ PostgreSQL של מסננים ושכבות שאילתה, ושדות Domain מסומנים. רק שתי עמודות אלו ניתנות לעריכה: לחיצה כפולה מאפשרת להקליד טבלה אחרת (למשל עם סיומת, <code dir="ltr">public.buildings_poly</code>) או מסנן; SQL של שכבת שאילתה מתוקן דרך <strong>Edit...</strong> (או לחיצה כפולה על טבלת היעד שלה). מחיקת טבלה שהוקלדה מחזירה את השם שנמצא אוטומטית.</p>
+<p>כפתור <strong>Check</strong> בודק כל שכבה על החיבור החדש מבלי לשנות דבר: קיום הטבלה עם עמודות הגיאומטריה והמפתח שלה, קיום עמודות השכבה (עמודות חסרות ← <code dir="ltr">WARNING</code>, השכבה עדיין מועברת), ותקינות המסנן ושאילתת ה-SQL ביעד (ניתוח תחבירי בלבד, ללא קריאת שורות). כפתור <strong>Change</strong> מעביר את השכבות שעברו את הבדיקה; כל שכבה שומרת על המזהה, השם, הסגנון, התוויות, המסנן, השאילתה, הצירופים, הטפסים ומיקומה בחלונית השכבות, וכל מה שנמדד במסד הישן (תיחום, ספירת שורות, מפענח מאומת) נמדד מחדש בחדש. <strong>Undo</strong> מחזיר אותן למצבן הקודם. שמרו את הפרויקט כדי לקבע את השינוי. <strong>Edit...</strong> (או לחיצה כפולה על שכבה בתוצאות) מאפשר לשנות ידנית את הגדרות השכבה בחיבור החדש — הטבלה (<code dir="ltr">OWNER.TABLE</code>), ה-SQL של שכבת שאילתה והמסנן; לחיצה נוספת על <strong>Check</strong> תבדוק ערכים אלו, וכפתור <em>Change</em> יישאר כבוי עד לאימות. <em>Reset</em> בחלון זה מחזיר את הערכים שמצא ה-Check.</p>
+<p><strong>מעבר בין PostgreSQL (PostGIS) לבין ST Geometry.</strong> <em>Source DB</em> מציג גם את שכבות ה-PostgreSQL של הפרויקט (לפי חיבור שמור או service); <em>Target DB</em> מציג גם חיבורי PostgreSQL שמורים ב-QGIS ואת השירותים מתוך <code dir="ltr">pg_service.conf</code> (<code dir="ltr">PGSERVICEFILE</code>, <code dir="ltr">%APPDATA%\postgresql\.pg_service.conf</code>, <code dir="ltr">~/.pg_service.conf</code>, <code dir="ltr">PGSYSCONFDIR</code>). שמות סכמות וטבלאות מקבלים את רישיות (case) היעד (<code dir="ltr">a.buildings</code> ↔ <code dir="ltr">B.BUILDINGS</code>). עמודת הגיאומטריה והמפתח מגיעים ממסד היעד: עמודת <code dir="ltr">ST_GEOMETRY</code> ומזהה השורה הרשום ב-Oracle; <code dir="ltr">geometry_columns</code> והמפתח הראשי ב-PostgreSQL. מסננים ושכבות שאילתה מתורגמים (<code dir="ltr">src/sqlconv.py</code>): <code dir="ltr">t.SHAPE.len</code> ↔ <code dir="ltr">ST_Length(t.geom)</code> (וכן <code dir="ltr">.area</code>, <code dir="ltr">.minx</code>...), <code dir="ltr">sde.st_intersects(a, b) = 1</code> ↔ <code dir="ltr">ST_Intersects(a, b)</code>, <code dir="ltr">sde.st_*</code> ↔ <code dir="ltr">st_*</code>, <code dir="ltr">NVL</code> → <code dir="ltr">COALESCE</code>, <code dir="ltr">MINUS</code> ↔ <code dir="ltr">EXCEPT</code>, <code dir="ltr">LIMIT n</code> → <code dir="ltr">FETCH FIRST n ROWS ONLY</code>, ורישיות של שמות במירכאות; טקסט במירכאות בודדות אינו משתנה לעולם. תחביר ייחודי ל-Oracle (<code dir="ltr">ROWNUM</code>, <code dir="ltr">DECODE</code>, <code dir="ltr">CONNECT BY</code>, <code dir="ltr">(+)</code>, <code dir="ltr">DUAL</code>) או ל-PostgreSQL (המרות <code dir="ltr">::</code>, <code dir="ltr">ILIKE</code>, <code dir="ltr">ST_DWithin</code>) נכשל ב-Check עם פירוט הסיבה. שכבת שאילתה של התוסף הופכת לשכבת SQL של PostgreSQL המחזירה את אותן ישויות ועמודות, ושכבת SQL של PostgreSQL הופכת לשכבת שאילתה של התוסף. סגנון ותוויות נשמרים גם כאשר מסד הנתונים הישן אינו זמין; כינויי שדות (field aliases) ורכיבי טפסים (form widgets) נשמרים כאשר משתנה רק רישיות שם השדה. מזהי ישויות שונים בין שני מסדי הנתונים (בחירות שמורות לפי מזהה אינן עוברות). שכבות שהועברו מקבלות את האפשרויות הקבועות של דיאלוג ההוספה (versioned view, תיאורי domain/subtype); בחירת אותו חיבור כמקור וכיעד מוסיפה אותן לשכבות שחסרות אותן. עטיפת <code dir="ltr">_uid_</code> של QGIS DB Manager מוסרת, מילת המפתח <code dir="ltr">AS</code> לפני כינויי טבלאות מושמטת, טבלאות ללא סכמה מקבלות את סכמת היעד, ועמודת המפתח של PostgreSQL (<code dir="ltr">gid</code>, <code dir="ltr">id</code>...) הופכת למזהה השורה של Esri.</p>
+<p><strong>ערכי Domain (גרסה 2.1)</strong> — מופיע בין בחירת הסכמות לתוצאות: כאשר מסד היעד שומר את <em>תיאור</em> ה-Domain בשדה שבו המסד הנוכחי שומר את <em>הקוד</em> (או להפך), סמנו שדות אלו ופעולות Check / Change ישכתבו את הערכים השמורים בפרויקט. ראו <strong>§26</strong>.</p>
+<p><strong>לשונית Scheme</strong> — סכמת ה-geodatabase הנקראת ישירות מתוך ה-XML ב-<code dir="ltr">SDE.GDB_ITEMS</code> (כולל אחסון ArcSDE XML), במונחי ArcGIS: <strong>Feature Classes</strong>, <strong>Tables</strong> ו-<strong>Domains</strong> (Coded Value / Range). לחיצה על שכבת ישויות או טבלה מציגה את ה-<strong>Subtype Field</strong>, ה-<strong>Default Subtype</strong> וטבלה עם <strong>השדות כשורות וה-Subtypes כעמודות</strong> (<code dir="ltr">code - description</code>); כל תא מציג את ה-<strong>Domain</strong> של אותו שדה באותו Subtype (או את Domain ברירת המחדל של השדה). לחיצה על Domain — בטבלה או ברשימה — מציגה <strong>Domain Type, Description, Field Type, Split / Merge Policy</strong> ואת רשימת ה-<strong>Code / Description</strong> (או <strong>Minimum / Maximum Value</strong> עבור Range Domain). הפריטים נקראים בעת הפתיחה, ונקראים שוב בכל פתיחת פרויקט (או בלחיצה על <em>Refresh</em>). רק <strong>הטבלאות ש-<em>List tables</em> מציג</strong> מופיעות ברשימה (לפי ה-<code dir="ltr">schemas</code> ב-<code dir="ltr">connections.json</code>), ורק <strong>ה-Domains שבשימושן</strong> (מתוך <code dir="ltr">SDE.GDB_ITEMRELATIONSHIPS</code>; או כל ה-Domains אם טבלה זו אינה קריאה).</p>
+<p><strong>הגדרות קבועות (אינן מופיעות בדיאלוג):</strong></p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>רכיב</th>
+<th>הגדרה קבועה</th>
+<th>הערות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Driver</td>
+<td>Auto: <code dir="ltr">python-oracledb</code>, גיבוי ל-Qt OCI</td>
+<td>שליפת אצוות עם LOBs ברצף</td>
+</tr>
+<tr>
+<td>Geometry decoding</td>
+<td>מפענח מקומי היכן שאומת</td>
+<td>צורות שלא אומתו עדיין עוברות ל-Esri</td>
+</tr>
+<tr>
+<td>Versioned view</td>
+<td><code dir="ltr">&lt;TABLE&gt;_EVW</code> כאשר קיים; שם השכבה מסתיים ב-<strong>EVW</strong></td>
+<td>קריאה היברידית שומרת על מהירות גבוהה</td>
+</tr>
+<tr>
+<td>Geometry type</td>
+<td>זיהוי אוטומטי</td>
+<td></td>
+</tr>
+<tr>
+<td>Domain / subtype descriptions</td>
+<td>פעיל, נקרא מחדש בכל פתיחת פרויקט</td>
+<td>הטבלה מציגה תיאורים, שאילתות משתמשות בקודים</td>
+</tr>
+<tr>
+<td>Exact data extent</td>
+<td>פעיל, מחושב מחדש ברקע בכל פתיחת פרויקט</td>
+<td>נדרש לבחירת אינדקס/סריקה; הנתונים חיים</td>
+</tr>
+<tr>
+<td>שדות <code dir="ltr">&lt;FIELD&gt;_DESC</code></td>
+<td>אינם מתווספים</td>
+<td>התיאורים מוצגים במקום הקודים</td>
+</tr>
+<tr>
+<td>Timing log</td>
+<td>כבוי</td>
+<td></td>
+</tr>
+<tr>
+<td>Connection pool</td>
+<td>עד 64 סשנים</td>
+<td>מקום למספר שכבות המצוירות במקביל</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p><strong>הערה למנהל מסד הנתונים (DBA):</strong> ציור שכבה גדולה אחת עשוי להשתמש בעד 4 סשנים כברירת מחדל. אם מספר זה גבוה מדי עבור מסד נתונים משותף, הנמיכו את <em>Parallel sessions</em> (1 = סשן בודד).</p>
+</blockquote>
+<hr />
+<h2 id="21-tuning">21. כוונון ביצועים במסד הנתונים שלכם<a class="anchor-link" href="#21-tuning" aria-label="קישור לסעיף זה">#</a></h2>
+<p>ההגדרות האידיאליות תלויות בשרת ה-Oracle שלכם: מעבד, עומס, רשת והתנהגות האינדקס. כפתור <em>Restore defaults</em> מחיל ערכים שנמדדו על שרתים טיפוסיים; אם מסד נתונים משותף דורש פחות סשנים, הנמיכו את <em>Parallel sessions</em>. (הכפתורים <em>Tune</em>, <em>Diagnostics</em> ו-<em>Benchmark</em> הוסרו בגרסה 1.7 כדי לשמור על ממשק פשוט).</p>
+<p><strong>מדוע האסטרטגיה השתנתה בגרסה 1.3.</strong> גרסאות מוקדמות פיצלו קריאות אינדקס מקביליות באמצעות <code dir="ltr">MOD(OBJECTID, N)</code>, מה שחזר על סריקת אינדקס ה-ST המלאה בכל סשן. התצוגה המקדימה המהירה השתמשה גם היא בשתי שאילתות, מה שהריץ את הסינון המרחבי פעמיים. שתי השיטות הכפילו את העבודה בשרת מסד הנתונים. מאז גרסה 1.3:
+- קריאות אינדקס מקביליות מפוצלות ל-<strong>רצועות תצוגה (view strips)</strong>, כך שעבודת האינדקס מתחלקת בין הסשנים;
+- התצוגה המקדימה היא <strong>שאילתה בודדת</strong>.</p>
+<hr />
+<h2 id="22-domain-and-subtype-descriptions">22. תיאורי Domain ו-Subtype<a class="anchor-link" href="#22-domain-and-subtype-descriptions" aria-label="קישור לסעיף זה">#</a></h2>
+<p>בדיאלוג הוספת שכבה ← <strong>Domain / subtype descriptions</strong> (מסומן כברירת מחדל). התוסף קורא את ה-XML התקני של Esri מתוך <code dir="ltr">SDE.GDB_ITEMS</code> <strong>פעם אחת בעת טעינת השכבה</strong>:
+- <strong>פריט שכבת הישויות (feature class item):</strong> Domain ברירת המחדל של כל שדה, שדה ה-Subtype, וה-Domain של כל שדה עבור כל Subtype;
+- <strong>פריטי Coded-Value Domain:</strong> מיפוי קוד ← תיאור.</p>
+<h3 id="22-a-description-fields">א': שדות תיאור (שמירת הערכים הגולמיים)<a class="anchor-link" href="#22-a-description-fields" aria-label="קישור לסעיף זה">#</a></h3>
+<p><em>(מאז 1.7 אינו מוצע בדיאלוג: הטבלה מציגה תיאורים במקום קודים — ראו ב'. מקור שכבה עם <code dir="ltr">stdesc='1'</code> עדיין מקבל שדות אלו.)</em> כל שדה שיש לו Domain מקבל שדה טקסט <strong><code dir="ltr">&lt;FIELD&gt;_DESC</code></strong>, ושדה ה-Subtype מקבל <strong><code dir="ltr">&lt;SUBTYPE&gt;_DESC</code></strong> עם שמות ה-Subtypes. עבור כל ישות:</p>
+<div class="code-block" dir="ltr" data-lang="text"><div class="code-header"><span class="code-lang">DIAGRAM / TEXT</span><button type="button" class="copy-btn" onclick="copyCode(this)">העתק</button></div><pre><code class="language-text">(feature's subtype code, field)  →  domain  →  code  →  description
+</code></pre></div>
+<p>כך, <strong>אותו קוד יכול לקבל משמעות שונה ב-Subtypes שונים</strong>, וכל ישות מקבלת את התיאור מתוך ה-Domain של <em>ה-Subtype שלה</em>. אם Subtype אינו מגדיר Domain עבור שדה, חל Domain ברירת המחדל של השדה, בדיוק כמו ב-ArcGIS. קודי NULL מחזירים תיאורי NULL.</p>
+<p>שדות התיאור מתנהגים כמו כל שדה אחר: טבלת מאפיינים, Identify, תוויות, סגנונות (למשל סיווג לפי <code dir="ltr">LANDUSE_DESC</code>), מסננים וערכים ייחודיים. הם מחושבים במחשב שלכם באמצעות חיפוש במילון לכל ערך; כאשר מתבקש רק שדה תיאור, התוסף שולף אוטומטית את עמודות הקוד וה-Subtype הנדרשות.</p>
+<h3 id="22-b-value-map-widgets">ב': רכיבי Value Map (הצגת תיאורים במקום קודים)<a class="anchor-link" href="#22-b-value-map-widgets" aria-label="קישור לסעיף זה">#</a></h3>
+<p>מוחל אוטומטית על <strong>כל</strong> שכבת ST Geometry עם תיאורים הנכנסת לפרויקט: מהדיאלוג, מה-Browser, מסקריפט או מפרויקט שנטען מחדש. רכיבים (widgets) ששיניתם בעצמכם נשמרים.</p>
+<p>שדות גולמיים שה-Domain שלהם <strong>זהה בכל ה-Subtypes</strong>, וכן שדה ה-Subtype עצמו, מקבלים גם רכיב <strong>Value Map</strong> של QGIS, כך שטבלת המאפיינים והטפסים מציגים תיאורים במקום קודים. שדות שה-Domain שלהם <strong>משתנה בין Subtypes</strong> אינם מקבלים Value Map: תוכנת QGIS מאפשרת רשימת ערכים אחת בלבד לשדה, כך ש-Value Map שם היה שגוי עבור חלק מהישויות. שדה ה-<code dir="ltr">_DESC</code> שלהם נותר מדויק.</p>
+<p><strong>מה רואים בפועל:</strong> טבלת המאפיינים והטפסים מציגים את התיאור במקום הקוד (Value Map); חלון <em>Filter… / Query Builder</em> מציג ערכים כ-<code dir="ltr">code - description</code> ומכניס את הקוד (<code dir="ltr">TYPE = 11</code>); בונה הביטויים מציג <code dir="ltr">description [code]</code>. כאשר לקוד יש משמעויות שונות לפי Subtype, מוצגות כל המשמעויות (<code dir="ltr">Res-1 / Com-1</code>). לשונית <strong>Scheme</strong> מציגה באיזה Domain משתמש כל Subtype.</p>
+<p>הערכים הגולמיים אינם משתנים לעולם. (עבור מסדי נתונים השומרים את <em>התיאור</em> עצמו בשדה: ראו §26 — שדות כאלה אינם מקבלים Value Map). אם <code dir="ltr">SDE.GDB_ITEMS</code> אינה קריאה עבור המשתמש שלכם, השכבה נטענת ללא תיאורים והלוג מפרט את הסיבה.</p>
+<p>בסיסי נתונים שנוצרו עם אחסון XML של ArcSDE (<code dir="ltr">XML_COLUMN_STORAGE = SDE_XML</code>) שומרים רק מזהה מסמך ב-<code dir="ltr">GDB_ITEMS.DEFINITION</code>; התוסף קורא אז את המסמך מתוך <code dir="ltr">SDE.SDE_XML_DOC&lt;n&gt;</code> (רגיל או דחוס). המשתמש שלכם זקוק להרשאת <code dir="ltr">SELECT</code> גם על טבלה זו (ורצוי גם על <code dir="ltr">SDE.SDE_XML_COLUMNS</code>).</p>
+<p>הפעלת <em>Run tests</em> מדפיסה גם שורת <strong>Domains code</strong>: קודים קצרים בלבד, ללא שמות טבלאות, שדות או Domains, כך שניתן להקליד אותה ידנית מרשת סגורה (מקרא מופיע ב-<code dir="ltr">src/xmldiag.py</code>).</p>
+<hr />
+<h2 id="23-run-tests">23. הרצת בדיקות — Run tests (בדיקה עצמית על מסד הנתונים שלכם)<a class="anchor-link" href="#23-run-tests" aria-label="קישור לסעיף זה">#</a></h2>
+<p>בלשונית General settings ← <strong>Run tests</strong> בודק מקצה לקצה את הטבלה שנבחרה בלשונית Layers ומדפיס שורה אחת לכל בדיקה: <strong>OK</strong>, <strong>INFO</strong> (תקין, עם הערה), <strong>WARNING</strong> (עובד, אך איטי יותר או חלקי) או <strong>PROBLEM</strong> (עם הסיבה ומה יש לעשות).</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>בדיקה</th>
+<th>מה נבדק</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Plugin</td>
+<td>הגרסה המותקנת היא זו ש-QGIS משתמשת בה. גרסה ישנה עדיין טעונה לאחר עדכון ← <em>הפעילו מחדש את QGIS</em>. שני עותקים מותקנים ← הסירו את שניהם והתקינו פעם אחת.</td>
+</tr>
+<tr>
+<td>Driver, numpy</td>
+<td>זמינות <code dir="ltr">python-oracledb</code> (מהיר, מקבילי) ו-<code dir="ltr">numpy</code> (פענוח אצווה)</td>
+</tr>
+<tr>
+<td>Connection</td>
+<td>בדיקת התחברות. שגיאות Oracle טיפוסיות מוסברות: סיסמה שגויה, service לא מוכר, רשת, חשבון נעול…</td>
+</tr>
+<tr>
+<td>Table</td>
+<td>הטבלה נפתחת כשכבה (עמודת מפתח, שדות)</td>
+</tr>
+<tr>
+<td>Geometry decoding</td>
+<td>המפענח המקומי פעיל, או מדוע Esri ממירה בשרת</td>
+</tr>
+<tr>
+<td>Esri ST functions</td>
+<td>הפונקציה <code dir="ltr">sde.st_envintersects</code> פועלת (ספריית <code dir="ltr">extproc</code> של Esri מוגדרת כראוי)</td>
+</tr>
+<tr>
+<td>Reading</td>
+<td>מספר הישויות שנקראו באזור הבדיקה = הספירה של Oracle, וכל צורה נמצאת היכן שמעטפת Esri מציינת</td>
+</tr>
+<tr>
+<td>Parallel sessions</td>
+<td>N סשנים מחזירים בדיוק את אותן ישויות כמו סשן בודד</td>
+</tr>
+<tr>
+<td>Versioned view</td>
+<td>הקריאה ההיברידית המהירה פעילה <strong>וגם</strong> מחזירה בדיוק את אותן ישויות כמו <code dir="ltr">&lt;TABLE&gt;_EVW</code>; אחרת מדוע מתבצעת קריאה ישירה של <code dir="ltr">_EVW</code></td>
+</tr>
+<tr>
+<td>Domains</td>
+<td>הטבלה <code dir="ltr">SDE.GDB_ITEMS</code> קריאה (אם לא: <em>GRANT SELECT ON SDE.GDB_ITEMS</em> למשתמש שלכם), שכבת הישויות נמצאה וכיצד, מספר שדות התיאור, רכיבי Value Map ו-Subtypes</td>
+</tr>
+<tr>
+<td>Rendering</td>
+<td>רינדור QGIS אמיתי של אזור הבדיקה מסתיים ללא שגיאות</td>
+</tr>
+</tbody>
+</table></div>
+<p>אזור הבדיקה הוא ריבוע קטן סביב הישות הראשונה בטבלה, כך שהבדיקות נשארות מהירות גם בטבלאות ענק. הבדיקה היא לקריאה בלבד. הדוח המלא נכתב גם ל-<em>Log Messages → ST_Geometry</em>.</p>
+<p><strong>אם לשכבה חסרים תיאורים:</strong> הריצו את הבדיקות על אותה טבלה. שורת <em>Domains</em> מציינת את הסיבה. לבדיקה דרך הקונסולה של שכבה קיימת קיים גם הסקריפט <code dir="ltr">tools/st_domains_check.py</code>.</p>
+<hr />
+<h2 id="24-edge-cases">24. מקרי קצה<a class="anchor-link" href="#24-edge-cases" aria-label="קישור לסעיף זה">#</a></h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מצב</th>
+<th>מה קורה</th>
+<th>מה לעשות</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>צורת NULL או ריקה</strong></td>
+<td>השורה מופיעה בטבלת המאפיינים אך אינה מצוירת.</td>
+<td>כלום. סננו עם <code dir="ltr">SHAPE IS NOT NULL</code> בשכבת שאילתה אם אינכם רוצים שורות אלו.</td>
+</tr>
+<tr>
+<td><strong>צורה שהמפענח המקומי אינו יכול לאמת</strong> (סוג entity חדש, פריסת Z חריגה, שורת טבלת עריכה שנכתבה אחרת)</td>
+<td>Esri ממירה אותה בשרת (<code dir="ltr">sde.st_asbinary</code>). לעולם אין ניחוש.</td>
+<td>כלום. הלוג מציג <code dir="ltr">fallback=&lt;n&gt;</code> ו-<code dir="ltr">decoder=server</code>.</td>
+</tr>
+<tr>
+<td><strong>שורה ערוכה עם SRID שונה</strong> בטבלה מנוהלת גרסאות</td>
+<td>מומרת עם <code dir="ltr">sde.st_transform</code>. אם ההמרה נכשלת, אינה מצוירת.</td>
+<td>הריצו בדיקות; בדקו את שורת <strong>Sea code</strong> (§10).</td>
+</tr>
+<tr>
+<td><strong>ישות מצוירת במקום שגוי</strong></td>
+<td>הצורות נבדקות מול המעטפת השמורה של Esri בכל נתיב, ולכן מדובר בבעיית CRS ולא בפענוח.</td>
+<td>בדקו את ה-CRS של השכבה ושל הפרויקט. בחרו את הישות והריצו <em>Run tests</em> ← שורת Sea code.</td>
+</tr>
+<tr>
+<td><strong>טבלה רשומה כ-versioned אך טבלאות הדלתא אינן גלויות למשתמש</strong></td>
+<td>המבט <code dir="ltr">_EVW</code> נקרא ישירות. התוצאה נכונה אך איטית יותר.</td>
+<td>בקשו הרשאת <code dir="ltr">SELECT</code> על <code dir="ltr">A&lt;n&gt;</code> / <code dir="ltr">D&lt;n&gt;</code>, או קבלו את המהירות הקיימת.</td>
+</tr>
+<tr>
+<td><strong><code dir="ltr">SDE.GDB_ITEMS</code> אינה קריאה</strong></td>
+<td>השכבה נטענת ללא תיאורים; הלוג מסביר מדוע.</td>
+<td><code dir="ltr">GRANT SELECT ON SDE.GDB_ITEMS</code> (וגם <code dir="ltr">SDE.SDE_XML_DOC&lt;n&gt;</code> באחסון XML).</td>
+</tr>
+<tr>
+<td><strong>אותו קוד עם משמעויות שונות לפי Subtype</strong></td>
+<td>אין Value Map על שדה זה (הוא היה שגוי עבור חלק מהישויות).</td>
+<td>השתמשו בלשונית <em>Scheme</em>, או בשכבה עם <code dir="ltr">stdesc='1'</code> לקבלת שדות <code dir="ltr">&lt;FIELD&gt;_DESC</code>.</td>
+</tr>
+<tr>
+<td><strong><code dir="ltr">GROUP BY</code> עם עמודות שאינן מקובצות</strong> (<code dir="ltr">ORA-00979</code> ב-Oracle)</td>
+<td>עמודות טבלה רגילות נקראות לכל ישות, וה-SQL ש-Oracle מריצה משמיט אותן.</td>
+<td>כלום. עמודות מחושבות שאינן מקובצות חייבות להיות תחת פונקציית צבירה (<code dir="ltr">MAX(...)</code>).</td>
+</tr>
+<tr>
+<td><strong>שאילתת SQL מחזירה מפתחות כפולים</strong></td>
+<td>המצב המהיר שומר שורת SQL אחת לכל מפתח, כך שהישות מקבלת אחת מהן והשאר מושמטות. במצב צורה מחושבת המזהה חוזר למספר השורה.</td>
+<td>ודאו שהשאילתה מחזירה שורה אחת לכל מפתח (<code dir="ltr">GROUP BY</code> או <code dir="ltr">DISTINCT</code>).</td>
+</tr>
+<tr>
+<td><strong>מסנן שכבת שאילתה משתמש בעמודת SQL עם פונקציות Oracle</strong></td>
+<td>חלק זה הוא תחביר ביטויי QGIS (רץ במחשב שלכם). <code dir="ltr">NVL(L,0) &gt; 1</code> נכשל; <code dir="ltr">coalesce("L",0) &gt; 1</code> עובד.</td>
+<td>השתמשו בפונקציות QGIS בחלקים המשתמשים בעמודות ה-SQL.</td>
+</tr>
+<tr>
+<td><strong>חוק סגנון משתמש ב-<code dir="ltr">@map_scale</code> בשכבת שאילתה</strong></td>
+<td>נבדק פעם אחת לכל שורת SQL בכל קנה-מידה (מהיר).</td>
+<td>כלום. במסנן השכבה השתמשו ב-SQL רגיל; <code dir="ltr">@map_scale</code> אינו מותר שם.</td>
+</tr>
+<tr>
+<td><strong>יותר מ-5,000 מפתחות / שמות עוברים סינון</strong></td>
+<td>השורות נקראות ומושמטות במחשב שלכם לפני הפענוח; הספירה מתבצעת על ידי קריאה.</td>
+<td>צמצמו את ה-SQL, או קבלו ציור ראשוני איטי יותר בקני-מידה קטנים.</td>
+</tr>
+<tr>
+<td><strong>פרויקט שמור נפתח במחשב ללא החיבור</strong></td>
+<td>השכבה אינה מצליחה להתחבר; לוג ST_Geometry מסביר מדוע.</td>
+<td>צרו את החיבור עם <strong>אותו שם</strong>, או השתמשו ב-<em>Change source</em>.</td>
+</tr>
+<tr>
+<td><strong>פרטי הזדהות לא נשמרו</strong></td>
+<td>מתבקשים פעם אחת בהפעלת QGIS עבור כל חיבור.</td>
+<td>צפוי. שמרו אותם ב-QGIS auth config אם תעדיפו.</td>
+</tr>
+<tr>
+<td><strong>Change source לאותו חיבור</strong> (<code dir="ltr">Source DB</code> = <code dir="ltr">Target DB</code>)</td>
+<td>מוסיף את האפשרויות הקבועות (versioned view, תיאורים) לשכבות שחסרות אותן. שום דבר אחר לא משתנה.</td>
+<td>השתמשו בכך כפעולת תיקון (repair).</td>
+</tr>
+<tr>
+<td><strong>הסכמה שונה רק ברישיות</strong> (<code dir="ltr">gis</code> ↔ <code dir="ltr">GIS</code>)</td>
+<td>מתאימה אוטומטית לרישיות היעד, כולל בתוך שאילתות SQL.</td>
+<td>בדקו את <em>Target scheme</em> לפני לחיצה על <em>Check</em>.</td>
+</tr>
+<tr>
+<td><strong>שכבת SQL של PostgreSQL מ-QGIS DB Manager</strong></td>
+<td>עטיפת <code dir="ltr">_uid_</code> מוסרת ועמודת המפתח (<code dir="ltr">gid</code>, <code dir="ltr">id</code>…) הופכת למזהה השורה של Esri.</td>
+<td>אם המפתח אינו אחד מהשמות הללו, תקנו אותו דרך <em>Edit...</em>.</td>
+</tr>
+<tr>
+<td><strong>SQL עם <code dir="ltr">ROWNUM</code>, <code dir="ltr">DECODE</code>, <code dir="ltr">CONNECT BY</code>, <code dir="ltr">(+)</code>, <code dir="ltr">DUAL</code></strong> (ל-PostgreSQL) או <strong><code dir="ltr">::</code>, <code dir="ltr">ILIKE</code>, <code dir="ltr">ST_DWithin</code></strong> (ל-Oracle)</td>
+<td>בדיקת Check נכשלת עם פירוט הסיבה.</td>
+<td><em>Edit...</em> ← שכתבו את ה-SQL בתחביר היעד ← <em>Check</em>.</td>
+</tr>
+<tr>
+<td><strong>שם עמודת הגיאומטריה שונה</strong> בין שני מסדי הנתונים (<code dir="ltr">geom</code> ↔ <code dir="ltr">SHAPE</code>)</td>
+<td>השם מוחלף בתוך ה-SQL המתורגם.</td>
+<td>בדקו את ה-SQL המתורגם ב-<em>Edit...</em> אם השאילתה משתמשת בצורות של יותר מטבלה אחת.</td>
+</tr>
+<tr>
+<td><strong>מסד הנתונים הישן אינו זמין</strong> בעת <em>Change source</em></td>
+<td>סגנון, תוויות, כינויים ורכיבי טפסים עדיין נשמרים. לא ניתן להשוות עמודות של השכבה הישנה.</td>
+<td>בדקו פעם אחת את סגנונות השכבות שהועברו.</td>
+</tr>
+<tr>
+<td><strong>רישיות שמות השדות משתנה</strong> (Oracle <code dir="ltr">NAME</code> ↔ PostgreSQL <code dir="ltr">name</code>)</td>
+<td>כינויים ורכיבי טפסים מועברים. ביטויים בסגנונות ובתוויות המצטטים את הרישיות הישנה (<code dir="ltr">"NAME"</code>) עשויים לדרוש עדכון.</td>
+<td>בדקו סגנונות ותוויות לאחר ההעברה.</td>
+</tr>
+<tr>
+<td><strong>ערכי Domain: לאותו קוד משמעות שונה לפי Subtype</strong></td>
+<td>כל השוואה נכתבת לפי Subtype עם שדה ה-Subtype; סגנון מסווג (categorized) הופך למבוסס חוקים (rule-based).</td>
+<td>ודאו ששדה ה-Subtype הוא עמודה בשכבה (בשכבות שאילתה) וסמנו אותו אם הוא מחזיר שמות ביעד.</td>
+</tr>
+<tr>
+<td><strong>ערכי Domain: תיאור שבשימוש במסנן אינו קיים</strong> (שגיאת כתיב, איות שונה)</td>
+<td><em>Descriptions -&gt; codes</em> משאיר אותו ומדווח <code dir="ltr">no code has this value</code>.</td>
+<td>תקנו את הערך ידנית.</td>
+</tr>
+<tr>
+<td><strong>ערכי Domain: <code dir="ltr">"F" &gt; 10</code>, <code dir="ltr">LIKE</code>, <code dir="ltr">CASE "F" WHEN</code></strong></td>
+<td>אינם משתנים, מדווחים כ-<code dir="ltr">WARNING</code> על ידי Check.</td>
+<td>שכתבו ידנית לאחר <em>Change</em> (למשל <code dir="ltr">"F" IN (...)</code>).</td>
+</tr>
+<tr>
+<td><strong>תוצאת Check נערכה ולאחר מכן שונו From / To</strong></td>
+<td>העריכות מנוקות (הן התייחסו לטבלאות של היעד הקודם).</td>
+<td>ערכו שוב לאחר בחירת היעד החדש.</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="25-checklist">25. רשימת בדיקות בפרויקט שלכם<a class="anchor-link" href="#25-checklist" aria-label="קישור לסעיף זה">#</a></h2>
+<p><strong>פעם אחת לכל מחשב / פרופיל</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>גרסת התוסף תחת <em>Plugins → Installed</em> היא הגרסה שהתקנתם, ללא הודעת "older copy still active". אחרת הפעילו מחדש את QGIS.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>שמות החיבורים תואמים לאלו שהפרויקט משתמש בהם (חיבור Oracle ב-QGIS, או <code dir="ltr">st_geometry_connections.json</code> בתיקיית הפרופיל).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>הריצו <em>Run tests</em> על טבלה גדולה אחת מכל מסד נתונים: כל השורות הן <strong>OK</strong> או <strong>INFO</strong>. קראו כל שורת <strong>WARNING</strong> ו-<strong>PROBLEM</strong> (§23).</span></label></p>
+<p><strong>לכל מסד נתונים (פנו ל-DBA אם בדיקה נכשלת)</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>מנגנון <code dir="ltr">extproc</code> של Esri פועל: בדיקת <em>Esri ST functions</em> מחזירה OK.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>הרשאת <code dir="ltr">SELECT</code> על <code dir="ltr">SDE.GDB_ITEMS</code> עבור Domains, על <code dir="ltr">SDE.TABLE_REGISTRY</code> ו-<code dir="ltr">SDE.LAYERS</code> עבור מפתחות ותיחומים, ועל <code dir="ltr">A&lt;n&gt;</code> / <code dir="ltr">D&lt;n&gt;</code> עבור קריאה מהירה של נתונים מנוהלי גרסאות.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>סטטיסטיקות הטבלאות מעודכנות (הערכת השורות המשמשת לבחירה בין אינדקס לסריקה מתבססת עליהן).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>קיים אינדקס על עמודות שלפיהן שכבות שאילתה מקבצות או מצרפות (למשל <code dir="ltr">NAME</code>) כאשר נעשה שימוש ברשימת ה-<code dir="ltr">IN</code> של 5,000 הערכים.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>ה-DBA מאשר עד <em>Parallel sessions</em> (ברירת מחדל 4) סשנים לכל שכבה מצוירת.</span></label></p>
+<p><strong>לכל שכבה</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>שם השכבה מסתיים ב-<strong>EVW</strong> עבור טבלאות מנוהלות גרסאות (אחרת היא קוראת את טבלת הבסיס ומחמיצה עריכות שלא נדחסו).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>שדות Domain מציגים תיאורים בטבלת המאפיינים.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>מערכת הקואורדינטות (CRS) נכונה, והשכבה יושבת בדיוק היכן ש-ArcGIS מציגה אותה.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>לשכבות גדולות מוגדרת נראות תלוית קנה-מידה, או מסומן <em>Simplify on provider side</em> עם <em>maximum scale</em> סביר (§15).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>סגנונות התלויים בגיאומטריה מדויקת (<code dir="ltr">$area</code>, מחוללי גיאומטריה) אינם בשימוש בקני-מידה שבהם התצוגה המקדימה המהירה פעילה (§7).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>שכבות שאילתה: ספירת הישויות תואמת לציפיות, ולעמודות ה-SQL יש ערכים. זכרו לרענן אותן לאחר שינוי נתונים (§11).</span></label></p>
+<p><strong>לאחר Change source</strong>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>כל שורה הסתיימה ב-OK או WARNING. קראו כל WARNING (עמודות חסרות).</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>פתחו את טבלת המאפיינים של מספר שכבות שהועברו; הסגנון, התוויות, המסננים והטפסים נראים כפי שהיו.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>לשכבות שהועברו על ידי גרסה 1.8 (או ישנה יותר) יש את האפשרויות הקבועות. אם לא, הריצו <em>Change source</em> עם אותו מסד מקור ויעד כפעולת תיקון.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>ביטויים המצטטים שמות שדות ברישיות שונה (Oracle ↔ PostgreSQL) עדיין עובדים.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span>ערכי Domain (קודים ↔ תיאורים): קראו כל WARNING של Check (השוואות שלא ניתן היה לשנות), ולאחר מכן בדקו את המסננים והסגנונות מבוססי החוקים של מספר שכבות; הספירות בטבלת המאפיינים ובחוקים צריכות להתאים למסד הנתונים הישן.</span></label>
+- <label class="task-item"><input type="checkbox" class="task-cb"><span><strong>שמרו את הפרויקט</strong> (<em>Undo</em> נשמר רק עד לסגירת QGIS).</span></label></p>
+<hr />
+<h2 id="26-domain-values">26. ערכי Domain: קודים ↔ תיאורים בין מסדי נתונים<a class="anchor-link" href="#26-domain-values" aria-label="קישור לסעיף זה">#</a></h2>
+<h3 id="26-when-needed">מתי נדרש להשתמש בכלי<a class="anchor-link" href="#26-when-needed" aria-label="קישור לסעיף זה">#</a></h3>
+<p>חלק ממסדי הנתונים שומרים בשדה את <strong>תיאור</strong> ה-Domain במקום את <strong>הקוד</strong> שלו: <code dir="ltr">BUILDINGS_TYPE = 'Agriculture building'</code> במקום שבו ה-geodatabase שלכם שומר <code dir="ltr">100</code>. פרויקט שנבנה על מסד אחד אינו יכול לעבור בפשטות לאחר: כל ערך הכתוב בו (מסננים, חוקים, תוויות, סגנונות) מציין קודים היכן שבמסד השני יש תיאורים. הכלי <em>Domain values</em> בלשונית <strong>Change source</strong> משכתב ערכים אלו בזמן העברת השכבות.</p>
+<p>הקודים והתיאורים נלקחים מתוך ה-XML של ה-geodatabase (<code dir="ltr">SDE.GDB_ITEMS</code>, זהה למה שמציגה לשונית <em>Scheme</em>): מתוך ה-geodatabase של השכבה עצמה עבור שכבות ST Geometry, ומתוך מסד היעד עבור שכבות PostgreSQL העוברות ל-ST Geometry. בהעברה בין שני מסדי PostgreSQL אין geodatabase לקרוא ממנו, ולכן לא מוצגת רשימה.</p>
+<h3 id="26-step-by-step">שלב אחר שלב<a class="anchor-link" href="#26-step-by-step" aria-label="קישור לסעיף זה">#</a></h3>
+<ol>
+<li>לשונית <em>Change source</em>: בחרו את מסד המקור, מסד היעד והסכמות כרגיל.</li>
+<li>שורת <strong>Domain values</strong> (מעל טבלת השכבות):
+   - <strong>Direction:</strong> <em>Codes -&gt; descriptions</em> (מסד היעד שומר תיאורים) או <em>Descriptions -&gt; codes</em> (בכיוון ההפוך).
+   - <strong>Fields:</strong> הרשימה הנפתחת של תיבות הסימון מכילה כל שדה עם Domain, ואת שדה ה-Subtype (מסומן <em>(subtype)</em>), מתוך שכבות המקור, עם מספר השכבות שבהן הוא מופיע. התצוגה מראה <em>n of m ticked</em>; <em>Select / Clear all</em> מסמן את כל השדות או מבטל את סימון כולם. סמנו את השדות שערכיהם נשמרים אחרת במסד החדש — עמודת <em>Target filter</em> (ושאילתת ה-SQL) מתעדכנת מיד. סמנו גם את שדה ה-Subtype אם הוא מחזיק <strong>שמות</strong> Subtype ביעד.
+   - שדות של שכבות ST Geometry טעונות מוצגים מיד. שדות של שכבות PostgreSQL מוצגים לאחר לחיצה ראשונה על <em>Check</em> (ה-XML של היעד נקרא אז): לחצו Check, סמנו שדות, ולחצו Check שוב.</li>
+<li><strong>Check</strong> — דבר אינו משתנה עדיין. תוצאת כל שכבה מציגה <code dir="ltr">domains: N value(s) changed</code>; כל ביטוי שלא ניתן היה לשנות מפורט לאחר <code dir="ltr">check:</code> והשכבה מסומנת כ-<strong>WARNING</strong> (עדיין ניתן להעביר אותה). המסנן החדש ושאילתת ה-SQL מורצים על היעד כמו בכל Check אחר.</li>
+<li><strong>Apply</strong> — השכבות מועברות וערכיהן משוכתבים. <strong>Undo</strong> מחזיר את מקורות הנתונים <strong>וגם</strong> את הסגנונות הקודמים.</li>
+<li>שמרו את הפרויקט, ולאחר מכן בדקו מספר שכבות (§25).</li>
+</ol>
+<p>בחירת אותו חיבור ב-From וב-To עם שדות מסומנים משכתבת את הערכים בלבד — שימושי עבור פרויקט שכבר הועבר למסד הנתונים האחר ללא המרת הערכים.</p>
+<h3 id="26-what-is-rewritten">מה משוכתב<a class="anchor-link" href="#26-what-is-rewritten" aria-label="קישור לסעיף זה">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>מיקום</th>
+<th>אופן השכתוב</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>מסנן שכבה (Layer filter)</td>
+<td>בתחביר ה-SQL של היעד (Oracle או PostgreSQL), ונבדק על היעד</td>
+</tr>
+<tr>
+<td>SQL של שכבת שאילתה (תוסף או שכבת SQL של PostgreSQL)</td>
+<td>כל עמודת טבלה של שדה מסומן, כולל עמודות שהשכבה אינה מציגה (<code dir="ltr">WHERE t.ZONE IN (...)</code>)</td>
+</tr>
+<tr>
+<td>סגנונות מבוססי חוקים ותוויות מבוססות חוקים</td>
+<td>המסנן של כל חוק</td>
+</tr>
+<tr>
+<td>ביטוי תווית, תכונות מוגדרות-נתונים (צבע, גודל, נראות...)</td>
+<td>הביטוי עצמו</td>
+</tr>
+<tr>
+<td>שדות וירטואליים, ערכי ברירת מחדל, אילוצים (constraints), סגנונות מותנים, ביטוי תצוגה</td>
+<td>הביטוי עצמו</td>
+</tr>
+<tr>
+<td>סגנון מסווג (Categorized style) על שדה מסומן</td>
+<td>ערכי הקטגוריות הופכים לתיאורים (או לקודים). אם לקוד של קטגוריה יש משמעות שונה לפי Subtype, הסגנון הופך ל-<strong>rule-based</strong> עם חוק מדויק לכל קטגוריה, תוך שמירה על כל סמל ותווית.</td>
+</tr>
+<tr>
+<td>רכיבי Value Map</td>
+<td>מוסרים משדות שכעת מחזיקים תיאורים; התוסף אינו מוסיף רכיבים כאלה שם (מקור השכבה מפרט אותם: <code dir="ltr">stdescvals=</code>). בהמרה חזרה לקודים, רכיבי ה-Value Map של התוסף חוזרים.</td>
+</tr>
+</tbody>
+</table></div>
+<p>רק השוואות מול ערכים קבועים משתנות: <code dir="ltr">=</code>, <code dir="ltr">&lt;&gt;</code>, <code dir="ltr">!=</code>, <code dir="ltr">IN (...)</code>, <code dir="ltr">NOT IN (...)</code>, בכל סדר (<code dir="ltr">10 = "F"</code>), ובכל מקום בביטוי (בתוך <code dir="ltr">CASE WHEN</code>, עם <code dir="ltr">AND</code> / <code dir="ltr">OR</code> / <code dir="ltr">NOT</code>).</p>
+<h3 id="26-examples">דוגמאות<a class="anchor-link" href="#26-examples" aria-label="קישור לסעיף זה">#</a></h3>
+<p>הגדרות ה-Domains לדוגמאות: <code dir="ltr">BUILDINGS_TYPE</code> (שדה Subtype) <code dir="ltr">100</code> = Agriculture building, <code dir="ltr">200</code> = Resident building. בשדה <code dir="ltr">MATERIALS</code>: <code dir="ltr">10</code> = Wood למבנים חקלאיים, Stone למבני מגורים; Domain ברירת מחדל (שאר ה-Subtypes): <code dir="ltr">10</code> = Wood. לשדה <code dir="ltr">ZONE</code> יש Domain אחיד לכל ה-Subtypes: <code dir="ltr">A</code> = Zone A.</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>לפני (קודים)</th>
+<th>אחרי (<em>Codes -&gt; descriptions</em>)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="ltr">"ZONE" = 'A'</code></td>
+<td><code dir="ltr">"ZONE" = 'Zone A'</code> (משמעות זהה בכל מקום: השוואה פשוטה אחת)</td>
+</tr>
+<tr>
+<td><code dir="ltr">"BUILDINGS_TYPE" = 100</code></td>
+<td><code dir="ltr">"BUILDINGS_TYPE" = 'Agriculture building'</code> (שדה ה-Subtype מסומן)</td>
+</tr>
+<tr>
+<td><code dir="ltr">"MATERIALS" = 10</code></td>
+<td><code dir="ltr">(("BUILDINGS_TYPE" = 'Resident building' AND "MATERIALS" = 'Stone') OR (("BUILDINGS_TYPE" IS NULL OR "BUILDINGS_TYPE" NOT IN ('Resident building')) AND "MATERIALS" = 'Wood'))</code></td>
+</tr>
+<tr>
+<td><code dir="ltr">"MATERIALS" &lt;&gt; 10</code></td>
+<td>אותו מבנה עם <code dir="ltr">&lt;&gt;</code> בכל חלק</td>
+</tr>
+<tr>
+<td><code dir="ltr">"MATERIALS" IN (10, 20)</code></td>
+<td>לפי Subtype: <code dir="ltr">"MATERIALS" IN ('Stone', 'Brick')</code> ...</td>
+</tr>
+<tr>
+<td><code dir="ltr">"MATERIALS" = 99</code> (ללא תיאור)</td>
+<td>ללא שינוי: הקוד נשאר</td>
+</tr>
+<tr>
+<td><code dir="ltr">"MATERIALS" &gt; 10</code></td>
+<td>ללא שינוי, מדווח</td>
+</tr>
+</tbody>
+</table></div>
+<p>בהמרה הפוכה (<em>Descriptions -&gt; codes</em>), הביטוי <code dir="ltr">"MATERIALS" = 'Stone'</code> הופך לקוד של <em>Stone</em> בכל Subtype, למשל <code dir="ltr">(("BUILDINGS_TYPE" = 100 AND "MATERIALS" = 30) OR ("BUILDINGS_TYPE" = 200 AND "MATERIALS" = 10))</code>; תיאור בעל מספר קודים הופך ל-<code dir="ltr">IN (...)</code>.</p>
+<h3 id="26-subtype-exactness">כיצד הטיפול ב-Subtypes נשמר מדויק<a class="anchor-link" href="#26-subtype-exactness" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li>חלק אחד לכל קבוצת Subtypes שבה לערך יש אותה משמעות; <strong>החלק האחרון</strong> מכסה שורות מכל Subtype אחר או ללא Subtype, שבהן ArcGIS משתמשת ב-<strong>Domain ברירת המחדל</strong> של השדה. Subtypes שמשמעותם זהה לברירת המחדל ממוזגים לתוך החלק האחרון הזה כדי שהביטוי יישאר קצר.</li>
+<li>שדה ה-Subtype נכתב בצורתו במסד הנתונים <strong>החדש</strong>: שמות כאשר הוא מסומן (<em>Codes -&gt; descriptions</em>), וקודים אחרת.</li>
+<li><strong>ערכי NULL</strong> נותנים תוצאה זהה לקודם: שורה עם <code dir="ltr">MATERIALS</code> ריק (NULL) אינה מותאמת על ידי <code dir="ltr">= 10</code> וגם לא על ידי <code dir="ltr">&lt;&gt; 10</code>, בדיוק כפי שהיה קודם. תחת אופרטור <code dir="ltr">NOT</code> חיצוני, כל חלק מקבל גם <code dir="ltr">"BUILDINGS_TYPE" IS NOT NULL</code>, כך ששורות ללא Subtype לעולם אינן נספרות בטעות.</li>
+<li>בהמרת <em>Descriptions -&gt; codes</em> עם <code dir="ltr">&lt;&gt;</code> / <code dir="ltr">NOT IN</code>: ב-Subtype שבו לתיאור אין קוד, כל שורה עם ערך נשמרת (<code dir="ltr">... AND "MATERIALS" IS NOT NULL</code>); עם <code dir="ltr">=</code> / <code dir="ltr">IN</code> אותו Subtype פשוט מושמט.</li>
+<li><strong>קודים ללא תיאור</strong> (אין Domain באותו Subtype, או שאינם מופיעים בו) נשארים כקוד: מספר בביטויי QGIS (<code dir="ltr">9</code>), וטקסט ב-SQL (<code dir="ltr">'9'</code> — העמודה מחזיקה טקסט במסד תיאורים, ו-Oracle / PostgreSQL אינם מתירים השוואת טקסט למספר).</li>
+<li>שמות שדות שומרים על הרישיות והמירכאות שלהם (<code dir="ltr">t."materials"</code> נותן <code dir="ltr">t."buildings_type"</code>).</li>
+</ul>
+<h3 id="26-not-changed">ביטויים שאינם משתנים — מדווחים ב-Check לתיקון ידני לאחר Change<a class="anchor-link" href="#26-not-changed" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li>אופרטורים <code dir="ltr">&gt;</code>, <code dir="ltr">&lt;</code>, <code dir="ltr">&gt;=</code>, <code dir="ltr">&lt;=</code>, <code dir="ltr">BETWEEN</code>, <code dir="ltr">LIKE</code> / <code dir="ltr">ILIKE</code> על שדה מסומן: התיאורים אינם מסודרים לפי סדר הקודים (וגם הקודים אינם בסדר התיאורים). השתמשו ב-<code dir="ltr">IN (...)</code> במקום זאת.</li>
+<li><code dir="ltr">CASE "F" WHEN 10 THEN ...</code> (מבנה CASE מקוצר): כתבו <code dir="ltr">CASE WHEN "F" = 10 THEN ...</code>.</li>
+<li>שדה מסומן המושווה לשדה אחר, למשתנה או לתוצאת פונקציה (<code dir="ltr">"F" = "G"</code>, <code dir="ltr">"F" = @x</code>).</li>
+<li>בהמרת <em>Descriptions -&gt; codes</em>: תיאור שאינו קיים ב-Domain (שגיאת כתיב, איות שונה) — מדווח כ-<code dir="ltr">no code has this value</code>.</li>
+<li>השוואה שמשמעותה תלויה ב-Subtype, בשכבה שאין בה את עמודת ה-Subtype (שכבת שאילתה שלא שלפה אותה).</li>
+<li>סגנונות מדורגים (Graduated styles) על שדה מסומן.</li>
+</ul>
+<p><strong>נשארים כפי שהם ללא דיווח</strong> — בדקו אותם בעצמכם: שדה מסומן המשמש בחישוב (<code dir="ltr">"F" + 1 = 11</code>); map tips, פעולות ודיאגרמות; פריסות הדפסה, מסנני אטלס וכל רכיב שמחוץ לשכבה. (שדה מסומן שרק מוצג — תווית <code dir="ltr">"F"</code> או <code dir="ltr">'Type: ' || "F"</code> — אינו דורש שינוי: הוא פשוט יציג את התיאור).</p>
+<h3 id="26-good-to-know">כדאי לדעת<a class="anchor-link" href="#26-good-to-know" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>שום דבר לא מסומן: לא קורה כלום.</strong> בדיקת Check אינה קוראת אז XML של Domains עבור שכבות ST Geometry, והעברה רגילה מתבצעת בדיוק כבעבר — גם כאשר <code dir="ltr">SDE.GDB_ITEMS</code> אינה קריאה. אם מסומנים שדות שלא ניתן לקרוא שם, השכבה מסומנת כ-<code dir="ltr">WARNING</code> עם הסיבה (<code dir="ltr">domains not read: ...</code>).</li>
+<li><strong>בטוח להרצה כפולה:</strong> ערכים שכבר נמצאים בצורה החדשה נשארים כפי שהם ואינם נספרים.</li>
+<li><strong>איות מדויק:</strong> מסד הנתונים חייב לאחסן את התיאורים בדיוק כפי שהם מופיעים ב-XML של ה-geodatabase (רווחים, רישיות, סימנים דיאקריטיים). השוו מספר ערכים מול לשונית <em>Scheme</em>.</li>
+<li><strong>Edit...:</strong> מסנן או SQL שהקלדתם ידנית בחלון <em>Edit...</em> הם סופיים ואינם משוכתבים שוב; סגנון השכבה עדיין משוכתב.</li>
+<li><strong>סדר הפעולות:</strong> החלפת סכמות ותרגום SQL (<code dir="ltr">Oracle ↔ PostgreSQL</code>) מתבצעים תחילה, וערכי ה-Domain משוכתבים בתוך ה-SQL המתורגם.</li>
+<li><strong>Undo</strong> שומר את הסגנון הקודם עד לסגירת QGIS; לאחר שמירת הפרויקט, שמרו עותק גיבוי של קובץ הפרויקט הישן למקרה שתצטרכו לחזור אחורה.</li>
+<li>סגנונות מבוססי חוקים שנוצרו מסגנון מסווג שומרים על הסמלים והתוויות של הקטגוריות; המסננים שלהם ארוכים יותר, אך QGIS מעריכה אותם לכל ישות כבעבר.</li>
+</ul>
+      </article>
+
+      <footer class="doc-footer">
+        ST Geometry Provider for QGIS (גרסה 2.1) · מדריך טכני לצפייה לא-מקוונת (Offline)
+      </footer>
+    </div>
+  </main>
+</div>
+
+<button type="button" class="back-to-top" id="backToTop" title="חזרה לראש העמוד" aria-label="חזרה לראש העמוד">↑</button>
+
+<script>
+  // Theme persistence (safe for file:// offline viewing)
+  (function initTheme() {
+    let saved = 'light';
+    try { saved = localStorage.getItem('st_doc_theme_he') || 'light'; } catch (e) {}
+    applyTheme(saved);
+  })();
+
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const icon = document.getElementById('themeIcon');
+    const label = document.getElementById('themeLabel');
+    if (theme === 'dark') {
+      icon.textContent = '☀️';
+      label.textContent = 'בהיר';
+    } else {
+      icon.textContent = '🌙';
+      label.textContent = 'כהה';
+    }
+    try { localStorage.setItem('st_doc_theme_he', theme); } catch (e) {}
+  }
+
+  document.getElementById('themeToggle').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    applyTheme(cur === 'dark' ? 'light' : 'dark');
+  });
+
+  // Mobile sidebar drawer
+  const sidebar = document.getElementById('sidebar');
+  const backdrop = document.getElementById('backdrop');
+  const menuToggle = document.getElementById('menuToggle');
+
+  function toggleSidebar(forceClose) {
+    const open = forceClose ? false : !sidebar.classList.contains('open');
+    sidebar.classList.toggle('open', open);
+    backdrop.classList.toggle('open', open);
+  }
+
+  menuToggle.addEventListener('click', () => toggleSidebar());
+  backdrop.addEventListener('click', () => toggleSidebar(true));
+  document.querySelectorAll('#tocNav a').forEach(a => {
+    a.addEventListener('click', () => {
+      if (window.innerWidth <= 960) toggleSidebar(true);
+    });
+  });
+
+  // Scroll spy & reading progress
+  const headings = Array.from(document.querySelectorAll('#docBody h2[id], #docBody h3[id]'));
+  const tocLinks = Array.from(document.querySelectorAll('#tocNav a'));
+  const tocMap = new Map();
+  tocLinks.forEach(link => {
+    const href = link.getAttribute('href');
+    if (href && href.startsWith('#')) tocMap.set(href.slice(1), link);
+  });
+
+  const progressBar = document.getElementById('readProgress');
+  const backToTop = document.getElementById('backToTop');
+
+  function onScroll() {
+    const scrollTop = window.scrollY;
+    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    const pct = docHeight > 0 ? Math.min(100, Math.max(0, (scrollTop / docHeight) * 100)) : 0;
+    progressBar.style.width = pct + '%';
+    backToTop.style.display = scrollTop > 400 ? 'flex' : 'none';
+
+    let currentId = headings.length ? headings[0].id : '';
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top <= 110) {
+        currentId = headings[i].id;
+      } else {
+        break;
+      }
+    }
+
+    tocLinks.forEach(l => l.classList.remove('active'));
+    const activeLink = tocMap.get(currentId);
+    if (activeLink) {
+      activeLink.classList.add('active');
+    }
+  }
+
+  window.addEventListener('scroll', onScroll, { passive: true });
+  onScroll();
+
+  backToTop.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // Copy code button
+  function copyCode(btn) {
+    const pre = btn.closest('.code-block').querySelector('pre');
+    const text = pre.innerText;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showCopied(btn));
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showCopied(btn);
+    }
+  }
+
+  function showCopied(btn) {
+    const orig = btn.textContent;
+    btn.textContent = 'הועתק!';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = orig;
+      btn.classList.remove('copied');
+    }, 1600);
+  }
+
+  // Persist checklist state in §25
+  const checkboxes = document.querySelectorAll('.task-cb');
+  checkboxes.forEach((cb, idx) => {
+    const key = 'st_doc_cb_he_' + idx;
+    try {
+      if (localStorage.getItem(key) === '1') cb.checked = true;
+    } catch (e) {}
+    cb.addEventListener('change', () => {
+      try { localStorage.setItem(key, cb.checked ? '1' : '0'); } catch (e) {}
+    });
+  });
+
+  // Instant text search & highlight
+  const searchInput = document.getElementById('searchInput');
+  const searchClear = document.getElementById('searchClear');
+  const searchStatus = document.getElementById('searchStatus');
+  const searchCount = document.getElementById('searchCount');
+  const docBody = document.getElementById('docBody');
+  const originalBodyHTML = docBody.innerHTML;
+
+  function clearSearch() {
+    searchInput.value = '';
+    searchClear.style.display = 'none';
+    searchStatus.style.display = 'none';
+    docBody.innerHTML = originalBodyHTML;
+    document.querySelectorAll('.task-cb').forEach((cb, idx) => {
+      const key = 'st_doc_cb_he_' + idx;
+      try { if (localStorage.getItem(key) === '1') cb.checked = true; } catch (e) {}
+      cb.addEventListener('change', () => {
+        try { localStorage.setItem(key, cb.checked ? '1' : '0'); } catch (e) {}
+      });
+    });
+  }
+
+  searchClear.addEventListener('click', clearSearch);
+
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = searchInput.value.trim();
+    searchClear.style.display = q ? 'block' : 'none';
+    searchTimer = setTimeout(() => runSearch(q), 180);
+  });
+
+  function runSearch(query) {
+    docBody.innerHTML = originalBodyHTML;
+    if (!query || query.length < 2) {
+      searchStatus.style.display = 'none';
+      return;
+    }
+
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp('(' + escaped + ')', 'gi');
+    let count = 0;
+
+    const walker = document.createTreeWalker(docBody, NodeFilter.SHOW_TEXT, {
+      acceptNode: function(node) {
+        if (!node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent || ['SCRIPT', 'STYLE', 'BUTTON'].includes(parent.tagName)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+
+    nodes.forEach(node => {
+      if (regex.test(node.nodeValue)) {
+        const span = document.createElement('span');
+        span.innerHTML = node.nodeValue.replace(regex, (m) => {
+          count++;
+          return '<mark class="search-hl">' + m + '</mark>';
+        });
+        node.parentNode.replaceChild(span, node);
+      }
+    });
+
+    searchStatus.style.display = 'flex';
+    searchCount.textContent = (count === 1 ? 'נמצאה התאמה אחת' : 'נמצאו ' + count + ' התאמות') + ' עבור "' + query + '"';
+    const first = docBody.querySelector('mark.search-hl');
+    if (first) {
+      first.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+</script>
+</body>
+</html>
