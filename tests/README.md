@@ -14,6 +14,7 @@ These tests run **headless inside a real QGIS** (no GUI). Oracle is simulated: a
 | `test_domvalues.py` | Change source > Domain values: codes <-> descriptions per subtype in filters, query SQL, rule filters, data-defined properties, labels, categorized styles (to rule-based when ambiguous), value maps, Undo, the dialog controls |
 | `test_selftest.py` | *Run tests*: a healthy setup reports only OK/INFO; typical failures (no `SDE.GDB_ITEMS`, feature class stored as `DATABASE.OWNER.TABLE` or missing, older copy still active, edit tables not visible, wrong password) each get the right plain-language message |
 | `test_tune.py` | *Tune on current map view* (6 measured combinations, fastest applied), *Fastest settings* on any machine, and the collapsed *Advanced settings* box |
+| `test_fasttable.py` | Fast attribute table: first page only, values on demand, Load next / scrolling / Load all / Stop, sorting (NULLs last), all filters (selected, visible on map, field filter with value-map descriptions, expression), selection both ways, select all / invert, move to top, copy, close; on an ST Geometry layer the id read selects only the key and no shape |
 | `test_batch_decoder.py` | numpy batch decoder vs per-row decoder on random data: 2D/3D, all Z layouts, points, lines, polygons, truncated rows. Must report 0 mismatches. |
 
 ## Running (Windows, OSGeo4W)

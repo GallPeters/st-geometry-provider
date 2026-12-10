@@ -24,6 +24,7 @@ class StGeometryPlugin(object):
         self.action = None
         self.dlg = None
         self.edit_action = None
+        self.table_action = None
 
     def initGui(self):  # noqa: N802
         register_provider()
@@ -54,6 +55,31 @@ class StGeometryPlugin(object):
             self.iface.addLayerMenu().addAction(self.action)
         except Exception:
             pass
+        # Open Attribute Table (Fast): any vector layer - toolbar, plugin menu, layer right-click menu
+        try:
+            self.table_action = QAction(QgsApplication.getThemeIcon("/mActionOpenTable.svg"),
+                                        "Open Attribute Table (Fast)", self.iface.mainWindow())
+            self.table_action.setToolTip("Open Attribute Table (Fast): opens at once and reads more only when asked "
+                                         "(Load next / Load all) - for layers with millions of features.")
+            self.table_action.triggered.connect(self.open_fast_table)
+            self.iface.addToolBarIcon(self.table_action)
+            try:
+                self.iface.addPluginToDatabaseMenu(MENU, self.table_action)
+            except Exception:
+                self.iface.addPluginToMenu(MENU, self.table_action)
+            try:
+                self.iface.registerMainWindowAction(self.table_action, "Ctrl+Alt+F6")
+            except Exception:
+                pass
+            try:
+                from qgis.core import Qgis
+                vt = Qgis.LayerType.Vector
+            except AttributeError:
+                from qgis.core import QgsMapLayerType
+                vt = QgsMapLayerType.VectorLayer
+            self.iface.addCustomActionForLayerType(self.table_action, "", vt, True)
+        except Exception as e:
+            C.log("Fast attribute table menu not available: %s" % e, "info")
         # right-click a query layer > Edit query... (like QGIS's "Update SQL Layer")
         try:
             from qgis.core import QgsProject
@@ -87,8 +113,35 @@ class StGeometryPlugin(object):
         from .dialog import edit_query
         edit_query(lyr, self.iface.mainWindow())
 
+    def open_fast_table(self):
+        try:
+            from .fasttable import open_fast_table
+            open_fast_table(self.iface)
+        except Exception as e:
+            import traceback
+            C.log("Cannot open the fast attribute table: %s\n%s" % (e, traceback.format_exc()), "critical")
+
     def unload(self):
         valuemaps.disconnect_project()
+        if self.table_action is not None:
+            for fn in (lambda a: self.iface.removeCustomActionForLayerType(a),
+                       lambda a: self.iface.unregisterMainWindowAction(a),
+                       lambda a: self.iface.removePluginDatabaseMenu(MENU, a),
+                       lambda a: self.iface.removePluginMenu(MENU, a),
+                       lambda a: self.iface.removeToolBarIcon(a)):
+                try:
+                    fn(self.table_action)
+                except Exception:
+                    pass
+            self.table_action = None
+        try:
+            from . import fasttable
+            from qgis.PyQt.QtWidgets import QApplication
+            for w in QApplication.allWidgets():
+                if isinstance(w, fasttable.FastTableDock):
+                    w.close()
+        except Exception:
+            pass
         try:
             from . import querybuilder
             querybuilder.unregister()

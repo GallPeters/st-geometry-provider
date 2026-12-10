@@ -848,7 +848,7 @@
   <aside class="sidebar" id="sidebar" aria-label="תוכן עניינים">
     <div class="sidebar-title">
       <span>תוכן עניינים</span>
-      <span>גרסה 2.1</span>
+      <span>גרסה 2.4</span>
     </div>
     <nav class="toc" id="tocNav">
       <div class="toc">
@@ -931,6 +931,13 @@
 <li><a href="#26-good-to-know">כדאי לדעת</a></li>
 </ul>
 </li>
+<li><a href="#27-fast-table">27. טבלת מאפיינים מהירה (שכבות גדולות) — Fast attribute table</a><ul>
+<li><a href="#27-how-it-reads">איך הטבלה קוראת נתונים</a></li>
+<li><a href="#27-toolbar">סרגל הכלים (של QGIS, ללא כלי העריכה)</a></li>
+<li><a href="#27-filter">סינון (בפינה השמאלית התחתונה, כמו ב-QGIS)</a></li>
+<li><a href="#27-differences">ההבדלים מטבלת המאפיינים של QGIS</a></li>
+</ul>
+</li>
 </ul>
 </div>
 
@@ -941,7 +948,7 @@
     <div class="container">
       <section class="hero">
         <h1>ST Geometry Provider for QGIS: מה התוסף עושה ואיך הוא עובד</h1>
-        <div class="meta-row"><span class="meta-badge">גרסה 2.1</span><span class="meta-badge">קריאה בלבד (read-only)</span><span class="meta-badge">QGIS 3.34 עד 4.x</span><span class="meta-badge">Oracle עם Esri SDE.ST_GEOMETRY</span></div>
+        <div class="meta-row"><span class="meta-badge">גרסה 2.4</span><span class="meta-badge">קריאה בלבד (read-only)</span><span class="meta-badge">QGIS 3.34 עד 4.x</span><span class="meta-badge">Oracle עם Esri SDE.ST_GEOMETRY</span></div>
       </section>
 
       <div class="quick-nav-card"><div class="quick-nav-label">ניווט מהיר — לאן לגשת</div><div class="quick-nav-links">שימוש ראשון ← <a href="#quick-start">התחלה מהירה</a> · מה התוסף לא עושה ← <a href="#11-limitations">§11 מגבלות ושיקולים</a> · מקרי קצה ← <a href="#24-edge-cases">§24 מקרי קצה</a> · לפני שמסתמכים על פרויקט ← <a href="#25-checklist">§25 רשימת בדיקות בפרויקט</a> · תקלות ← <a href="#12-troubleshooting">§12 פתרון תקלות</a> · המרת קודים ותיאורים של Domains בין מסדי נתונים ← <a href="#26-domain-values">§26 ערכי Domain</a>.</div></div>
@@ -2240,10 +2247,143 @@ GROUP BY t.NAME
 <li><strong>Undo</strong> שומר את הסגנון הקודם עד לסגירת QGIS; לאחר שמירת הפרויקט, שמרו עותק גיבוי של קובץ הפרויקט הישן למקרה שתצטרכו לחזור אחורה.</li>
 <li>סגנונות מבוססי חוקים שנוצרו מסגנון מסווג שומרים על הסמלים והתוויות של הקטגוריות; המסננים שלהם ארוכים יותר, אך QGIS מעריכה אותם לכל ישות כבעבר.</li>
 </ul>
+<hr />
+<h2 id="27-fast-table">27. טבלת מאפיינים מהירה (שכבות גדולות) — Fast attribute table<a class="anchor-link" href="#27-fast-table" aria-label="קישור לסעיף זה">#</a></h2>
+<p>טבלת המאפיינים של QGIS קוראת את <strong>כל</strong> הישויות לפני שהיא מציגה את השורה הראשונה, וזאת ב-thread שמצייר את חלון QGIS — ולכן QGIS קופא עד סוף הקריאה; בשכבה עם מיליוני ישויות זה עלול להימשך דקות. ל-QGIS אין אפשרות להציג רק את השורות הראשונות. <strong>טבלת המאפיינים המהירה</strong> נפתחת מיד, קוראת עוד רק כשמבקשים, ולעולם אינה מקפיאה את QGIS. היא לקריאה בלבד, כמו שאר התוסף, ופועלת על <strong>כל שכבה וקטורית</strong> (ST Geometry, PostgreSQL, קבצים).</p>
+<p><strong>פתיחה:</strong> קליק ימני על שכבה → <strong>Open Attribute Table (Fast)</strong>, הכפתור בסרגל הכלים, <em>Database → ST Geometry Provider → Open Attribute Table (Fast)</em>, או <strong>Ctrl+Alt+F6</strong> (השכבה הפעילה). הטבלה נפתחת כחלון; <em>Dock / undock</em> מצמיד אותה לחלון QGIS ומחזיר.</p>
+<h3 id="27-how-it-reads">איך הטבלה קוראת נתונים<a class="anchor-link" href="#27-how-it-reads" aria-label="קישור לסעיף זה">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>שלב</th>
+<th>מה קורה</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>פתיחה</td>
+<td>נקראים ברקע רק <strong>מזהי הישויות</strong> (ids) של העמוד הראשון (<em>Page</em>, ברירת מחדל 1,000). בטבלת ST Geometry זו השאילתה <code>SELECT t."OBJECTID" FROM ...</code>: בלי צורה ובלי עמודות אחרות.</td>
+</tr>
+<tr>
+<td>ערכים</td>
+<td>נקראים רק עבור השורות שעל המסך, 200 בכל פעם, לפי מזהה (<code>OBJECTID IN (...)</code>), ברקע. נשמרים עד 60,000 שורות ערכים; גלילה חזרה קוראת אותם שוב לפי הצורך.</td>
+</tr>
+<tr>
+<td><strong>Load next</strong> / גלילה לסוף</td>
+<td>עמוד נוסף.</td>
+</tr>
+<tr>
+<td><strong>Load all</strong></td>
+<td>כל המזהים, ברקע, עם פס התקדמות. <strong>Stop</strong> שומר את מה שנקרא; <em>Load next</em> / <em>Load all</em> ממשיכים מאותה נקודה.</td>
+</tr>
+<tr>
+<td>מיון (קליק על כותרת עמודה)</td>
+<td>העמודה נקראת עבור כל ישות שעוברת את סינון הטבלה, ברקע, ואז ממוינת (טקסט ללא הבדל אותיות גדולות/קטנות, NULL בסוף). קליק נוסף — סדר יורד; <em>Clear Sort</em> בתפריט הכותרת חוזר לקריאה בעמודים.</td>
+</tr>
+</tbody>
+</table></div>
+<p>הכותרת מציגה <strong>Features Total, Filtered, Selected</strong> כמו ב-QGIS. <em>Filtered</em> מסתיים ב-<code>+</code> כל עוד לא נקראו כל המזהים. בפינה הימנית התחתונה: מספר השורות שנטענו, פס ההתקדמות, <em>Page</em>, <em>Load next</em>, <em>Load all</em>, <em>Stop</em>.</p>
+<p>מדידה על 500,000 ישויות (בדיקה ללא ממשק, שכבת זיכרון): פתיחה ב-0.05 שניות, <em>Load all</em> ב-1.8 שניות בלי עצירה של חלון QGIS מעל 30 מילישניות, מיון כל השורות לפי עמודת טקסט ב-1.3 שניות.</p>
+<h3 id="27-toolbar">סרגל הכלים (של QGIS, ללא כלי העריכה)<a class="anchor-link" href="#27-toolbar" aria-label="קישור לסעיף זה">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>כפתור</th>
+<th>קיצור</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reload the table</td>
+<td>F5</td>
+<td>קריאה מחדש עם אותו סינון ומיון.</td>
+</tr>
+<tr>
+<td>Copy selected rows to clipboard</td>
+<td>Ctrl+C</td>
+<td>ההעתקה של QGIS עצמו לישויות הנבחרות (<em>Settings → Options → Data Sources → Copy features as</em>), כך ש-<em>Paste</em> עובד כרגיל.</td>
+</tr>
+<tr>
+<td>Select features using an expression</td>
+<td>Ctrl+E</td>
+<td>החלון של QGIS.</td>
+</tr>
+<tr>
+<td>Select all</td>
+<td>Ctrl+A</td>
+<td>הישויות שעוברות את סינון הטבלה (כל המזהים נקראים קודם, ברקע).</td>
+</tr>
+<tr>
+<td>Invert selection</td>
+<td>Ctrl+R</td>
+<td>בתוך סינון הטבלה.</td>
+</tr>
+<tr>
+<td>Deselect all</td>
+<td>Ctrl+Shift+A</td>
+<td></td>
+</tr>
+<tr>
+<td>Select features using a form</td>
+<td>Ctrl+F</td>
+<td>החלון של QGIS.</td>
+</tr>
+<tr>
+<td>Move selection to top</td>
+<td>Ctrl+T</td>
+<td>עוקב אחרי הבחירה כל עוד הוא פעיל.</td>
+</tr>
+<tr>
+<td>Pan / Zoom map to the selected rows</td>
+<td>Ctrl+P / Ctrl+J</td>
+<td>הישויות מהבהבות במפה.</td>
+</tr>
+<tr>
+<td>Organize columns</td>
+<td></td>
+<td>החלון של QGIS: סדר, הצגה / הסתרה. נשמר בהגדרות טבלת המאפיינים של השכבה, כמו ב-QGIS.</td>
+</tr>
+<tr>
+<td>Conditional formatting</td>
+<td></td>
+<td>החלונית של QGIS, מימין לטבלה. כללים לשורה ולשדה, צבעים, גופנים, סמלים.</td>
+</tr>
+<tr>
+<td>Actions</td>
+<td></td>
+<td>הפעולות (actions) של השכבה ברמת <em>Layer</em>.</td>
+</tr>
+<tr>
+<td>Help, Dock / undock</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="27-filter">סינון (בפינה השמאלית התחתונה, כמו ב-QGIS)<a class="anchor-link" href="#27-filter" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>Show All Features</strong></li>
+<li><strong>Show Selected Features</strong>: עוקב אחרי הבחירה שנעשית במפה.</li>
+<li><strong>Show Features Visible on Map</strong>: עוקב אחרי המפה בהזזה ובזום.</li>
+<li><strong>Field Filter → שדה</strong>: הקלידו ערך. שדות טקסט: מכילים אותו (ללא הבדל אותיות); שדות מספר: שווים לו; שדות עם תיאורים (domains, value maps): גם התיאור נבדק (<code>tw</code> מוצא את הקוד של <em>Two</em>).</li>
+<li><strong>Advanced Filter (Expression)...</strong>: בונה הביטויים של QGIS. אפשר גם להקליד את הביטוי בתיבה (Enter מחיל). בשכבות ST Geometry החלקים הפשוטים נשלחים ל-Oracle (§7).</li>
+<li><strong>Stored Filter Expressions</strong>: הביטויים השמורים של השכבה; הכוכב שליד התיבה שומר את הביטוי הנוכחי.</li>
+</ul>
+<p><strong>קליק ימני על שורה:</strong> Copy Cell Content, Copy Selected Rows (טקסט של העמודות המוצגות), Zoom to / Pan to / Flash Feature, Open Form (גם בלחיצה כפולה), Actions on Feature. <strong>קליק ימני על כותרת עמודה:</strong> Sort Ascending / Descending, Clear Sort, Field Filter on This Column, Hide Column, Organize Columns..., Autosize, Autosize All Columns.</p>
+<p>הטבלה עוקבת אחרי השכבה: הבחירה (בשני הכיוונים), סינון השכבה, value maps (תיאורי domain, §22), שדות וירטואליים ו-joins.</p>
+<h3 id="27-differences">ההבדלים מטבלת המאפיינים של QGIS<a class="anchor-link" href="#27-differences" aria-label="קישור לסעיף זה">#</a></h3>
+<ul>
+<li><strong>אין כלי עריכה</strong>: מצב עריכה, שמירה, הוספה / מחיקה של ישויות, מחשבון שדות, הוספה / מחיקה של שדות, הדבקה. התוסף לקריאה בלבד.</li>
+<li><strong>אין תצוגת טופס</strong> (המעבר טבלה / טופס של QGIS בפינה הימנית התחתונה): לחיצה כפולה על שורה פותחת את הטופס שלה.</li>
+<li><strong>קליק על שורות</strong>: קליק רגיל בוחר רק את השורה הזו (כמו ב-QGIS). עם Ctrl או Shift, ישויות נבחרות שעדיין אינן בטבלה (לא נטענו) נשארות נבחרות.</li>
+<li><strong>כללי Conditional formatting שמשתמשים בגאומטריה</strong> (<code>$area</code> וכו') אינם חלים: הערכים נקראים ללא גאומטריה.</li>
+<li><strong>זיכרון:</strong> הטבלה שומרת מזהה אחד לכל שורה (כ-40 בתים לשורה: 40 MB למיליון שורות) ולכל היותר 60,000 שורות ערכים.</li>
+</ul>
       </article>
 
       <footer class="doc-footer">
-        ST Geometry Provider for QGIS (גרסה 2.1) · מדריך טכני לצפייה לא-מקוונת (Offline)
+        ST Geometry Provider for QGIS (גרסה 2.4) · מדריך טכני לצפייה לא-מקוונת (Offline)
       </footer>
     </div>
   </main>

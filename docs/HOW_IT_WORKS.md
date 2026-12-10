@@ -1,8 +1,8 @@
 # ST Geometry Provider for QGIS: what it does and how it works
 
-Version 2.1 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
+Version 2.4 · read-only · QGIS 3.34 to 4.x · Oracle with Esri SDE.ST_GEOMETRY
 
-**Where to look:** first use → [Quick start](#quick-start-from-opening-qgis-to-a-working-project) · what it can't do → [§11 Limitations and considerations](#11-limitations-and-considerations) · unusual situations → [§24 Edge cases](#24-edge-cases) · before you rely on a project → [§25 Things to check in your project](#25-things-to-check-in-your-project) · something wrong → [§12 Troubleshooting](#12-troubleshooting) · domain codes ↔ descriptions between databases → [§26 Domain values](#26-domain-values-codes--descriptions-between-databases).
+**Where to look:** first use → [Quick start](#quick-start-from-opening-qgis-to-a-working-project) · what it can't do → [§11 Limitations and considerations](#11-limitations-and-considerations) · unusual situations → [§24 Edge cases](#24-edge-cases) · before you rely on a project → [§25 Things to check in your project](#25-things-to-check-in-your-project) · something wrong → [§12 Troubleshooting](#12-troubleshooting) · domain codes ↔ descriptions between databases → [§26 Domain values](#26-domain-values-codes--descriptions-between-databases) · attribute table of a layer with millions of features → [§27 Fast attribute table](#27-fast-attribute-table-large-layers).
 
 ---
 
@@ -148,7 +148,7 @@ WHERE  sde.st_envintersects(t."SHAPE", :xmin, :ymin, :xmax, :ymax) = 1   -- ST s
 
 ### 4.3 Attribute table, Identify, selection
 
-- **Attribute table.** QGIS asks for features *without geometry*, so the plugin leaves `st_asbinary` out of the SQL entirely. That's the cheapest possible query.
+- **Attribute table.** QGIS asks for features *without geometry*, so the plugin leaves `st_asbinary` out of the SQL entirely. That's the cheapest possible query. On millions of features QGIS's table still reads every row before it shows one; use the **fast attribute table** (§27), which opens at once.
 - **Identify / select by rectangle.** The index finds candidates by envelope. Then the plugin tests the **exact** geometry against the rectangle on the client, so only shapes that really intersect are returned.
 - **Selection by id** (e.g. "zoom to selected"): `WHERE OBJECTID IN (...)`, in chunks of 1000.
 
@@ -846,3 +846,62 @@ Back (*Descriptions -> codes*), `"MATERIALS" = 'Stone'` becomes the code of *Sto
 - **Order of the work**: owners and SQL translation (Oracle <-> PostgreSQL) come first, the domain values are rewritten in the translated SQL.
 - **Undo** keeps the previous style until QGIS closes; after saving the project, keep a copy of the old project file if you may need to go back.
 - Rule-based styles made from a categorized one keep the categories' symbols and labels; their filters are longer, but QGIS evaluates them per feature as before.
+
+---
+
+## 27. Fast attribute table (large layers)
+
+QGIS's own attribute table reads **every** feature before it shows the first row, on the thread that draws the QGIS window, so QGIS freezes until the read ends; on a layer with millions of features this can take minutes. QGIS has no option to show only the first rows. The **fast attribute table** opens at once, reads more only when you ask, and never freezes QGIS. It is read only, like the rest of the plugin, and works for **any vector layer** (ST Geometry, PostgreSQL, files).
+
+**Open it:** right-click a layer → **Open Attribute Table (Fast)**, the toolbar button, *Database → ST Geometry Provider → Open Attribute Table (Fast)*, or **Ctrl+Alt+F6** (active layer). It opens as a window; *Dock / undock* puts it in the QGIS window and back.
+
+### How it reads
+
+| Step | What happens |
+|---|---|
+| Opening | Only the **ids** of the first page (*Page*, default 1,000) are read, in the background. On an ST Geometry table that is `SELECT t."OBJECTID" FROM ...`: no shape, no other column. |
+| Values | Read only for the rows on the screen, 200 at a time, by id (`OBJECTID IN (...)`), in the background. Up to 60,000 rows of values are kept; scrolling back reads them again if needed. |
+| **Load next** / scrolling to the end | One more page. |
+| **Load all** | Every id, in the background, with a progress bar. **Stop** keeps what was read; *Load next* / *Load all* continue from there. |
+| Sorting (click a column header) | That column is read for every feature that passes the table's filter, in the background, then sorted (text without case, NULLs last). Click again for descending; *Clear Sort* in the header's menu goes back to paging. |
+
+The title shows **Features Total, Filtered, Selected** like QGIS. *Filtered* ends with `+` while not every id has been read yet. Bottom right: rows loaded, the progress bar, *Page*, *Load next*, *Load all*, *Stop*.
+
+Measured on 500,000 features (headless test, memory layer): opens in 0.05 s, *Load all* 1.8 s with no pause of the QGIS window longer than 30 ms, sorting all rows by a text column 1.3 s.
+
+### Toolbar (QGIS's, without the edit tools)
+
+| Button | Shortcut | |
+|---|---|---|
+| Reload the table | F5 | Reads again with the same filter and sort. |
+| Copy selected rows to clipboard | Ctrl+C | QGIS's own copy of the selected features (*Settings → Options → Data Sources → Copy features as*), so *Paste* works as usual. |
+| Select features using an expression | Ctrl+E | QGIS's dialog. |
+| Select all | Ctrl+A | The features that pass the table's filter (every id is read first, in the background). |
+| Invert selection | Ctrl+R | Within the table's filter. |
+| Deselect all | Ctrl+Shift+A | |
+| Select features using a form | Ctrl+F | QGIS's dialog. |
+| Move selection to top | Ctrl+T | Follows the selection while on. |
+| Pan / Zoom map to the selected rows | Ctrl+P / Ctrl+J | The features flash. |
+| Organize columns | | QGIS's dialog: order, show / hide. Saved in the layer's attribute table settings, as in QGIS. |
+| Conditional formatting | | QGIS's panel, at the right of the table. Row and field rules, colours, fonts, icons. |
+| Actions | | The layer's actions with *Layer* scope. |
+| Help, Dock / undock | | |
+
+### Filter (bottom left, like QGIS)
+- **Show All Features**
+- **Show Selected Features**: follows the selection made on the map.
+- **Show Features Visible on Map**: follows the map as you pan and zoom.
+- **Field Filter → field**: type a value. Text fields: contains it (any case); number fields: equal to it; fields with descriptions (domains, value maps): the description is matched too (`tw` finds the code of *Two*).
+- **Advanced Filter (Expression)...**: QGIS's expression builder. The expression can also be typed in the box (Enter applies it). On ST Geometry layers the simple parts go to Oracle (§7).
+- **Stored Filter Expressions**: the layer's stored expressions; the star next to the box saves the current one.
+
+**Right-click a row:** Copy Cell Content, Copy Selected Rows (text of the shown columns), Zoom to / Pan to / Flash Feature, Open Form (also by double-click), Actions on Feature. **Right-click a column header:** Sort Ascending / Descending, Clear Sort, Field Filter on This Column, Hide Column, Organize Columns..., Autosize, Autosize All Columns.
+
+The table follows the layer: its selection (both ways), its layer filter, value maps (domain descriptions, §22), virtual fields and joins.
+
+### Differences from QGIS's attribute table
+- **No editing tools**: toggle editing, save, add / delete feature, field calculator, new / delete field, paste. The plugin is read only.
+- **No form view** (QGIS's table / form switch at the bottom right): double-click a row to open its form.
+- **Clicking rows**: a plain click selects that row only (as in QGIS). With Ctrl or Shift, selected features that are not in the table yet (not loaded) stay selected.
+- **Conditional formatting rules that use the geometry** (`$area`, ...) do not apply: values are read without geometry.
+- **Memory:** the table keeps one id per row (about 40 bytes a row: 40 MB for a million rows) and at most 60,000 rows of values.

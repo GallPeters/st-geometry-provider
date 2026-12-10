@@ -920,6 +920,13 @@
 <li><a href="#good-to-know">Good to know</a></li>
 </ul>
 </li>
+<li><a href="#27-fast-table">27. Fast attribute table (large layers)</a><ul>
+<li><a href="#27-how-it-reads">How it reads</a></li>
+<li><a href="#27-toolbar">Toolbar (QGIS's, without the edit tools)</a></li>
+<li><a href="#27-filter">Filter (bottom left, like QGIS)</a></li>
+<li><a href="#27-differences">Differences from QGIS's attribute table</a></li>
+</ul>
+</li>
 </ul>
 </div>
 
@@ -930,7 +937,7 @@
     <div class="container">
       <section class="hero">
         <h1>ST Geometry Provider for QGIS: what it does and how it works</h1>
-        <div class="meta-row"><span class="meta-badge">Version 2.1</span><span class="meta-badge">read-only</span><span class="meta-badge">QGIS 3.34 to 4.x</span><span class="meta-badge">Oracle with Esri SDE.ST_GEOMETRY</span></div>
+        <div class="meta-row"><span class="meta-badge">Version 2.4</span><span class="meta-badge">read-only</span><span class="meta-badge">QGIS 3.34 to 4.x</span><span class="meta-badge">Oracle with Esri SDE.ST_GEOMETRY</span></div>
       </section>
 
       <div class="quick-nav-card"><div class="quick-nav-label">Where to look</div><div class="quick-nav-links">first use → <a href="#quick-start-from-opening-qgis-to-a-working-project">Quick start</a> · what it can't do → <a href="#11-limitations-and-considerations">§11 Limitations and considerations</a> · unusual situations → <a href="#24-edge-cases">§24 Edge cases</a> · before you rely on a project → <a href="#25-things-to-check-in-your-project">§25 Things to check in your project</a> · something wrong → <a href="#12-troubleshooting">§12 Troubleshooting</a> · domain codes ↔ descriptions between databases → <a href="#26-domain-values-codes--descriptions-between-databases">§26 Domain values</a>.</div></div>
@@ -2223,10 +2230,143 @@ GROUP BY t.NAME
 <li><strong>Undo</strong> keeps the previous style until QGIS closes; after saving the project, keep a copy of the old project file if you may need to go back.</li>
 <li>Rule-based styles made from a categorized one keep the categories' symbols and labels; their filters are longer, but QGIS evaluates them per feature as before.</li>
 </ul>
+<hr />
+<h2 id="27-fast-table">27. Fast attribute table (large layers)<a class="anchor-link" href="#27-fast-table" aria-label="Link to this section">#</a></h2>
+<p>QGIS's own attribute table reads <strong>every</strong> feature before it shows the first row, on the thread that draws the QGIS window, so QGIS freezes until the read ends; on a layer with millions of features this can take minutes. QGIS has no option to show only the first rows. The <strong>fast attribute table</strong> opens at once, reads more only when you ask, and never freezes QGIS. It is read only, like the rest of the plugin, and works for <strong>any vector layer</strong> (ST Geometry, PostgreSQL, files).</p>
+<p><strong>Open it:</strong> right-click a layer → <strong>Open Attribute Table (Fast)</strong>, the toolbar button, <em>Database → ST Geometry Provider → Open Attribute Table (Fast)</em>, or <strong>Ctrl+Alt+F6</strong> (active layer). It opens as a window; <em>Dock / undock</em> puts it in the QGIS window and back.</p>
+<h3 id="27-how-it-reads">How it reads<a class="anchor-link" href="#27-how-it-reads" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Step</th>
+<th>What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Opening</td>
+<td>Only the <strong>ids</strong> of the first page (<em>Page</em>, default 1,000) are read, in the background. On an ST Geometry table that is <code>SELECT t."OBJECTID" FROM ...</code>: no shape, no other column.</td>
+</tr>
+<tr>
+<td>Values</td>
+<td>Read only for the rows on the screen, 200 at a time, by id (<code>OBJECTID IN (...)</code>), in the background. Up to 60,000 rows of values are kept; scrolling back reads them again if needed.</td>
+</tr>
+<tr>
+<td><strong>Load next</strong> / scrolling to the end</td>
+<td>One more page.</td>
+</tr>
+<tr>
+<td><strong>Load all</strong></td>
+<td>Every id, in the background, with a progress bar. <strong>Stop</strong> keeps what was read; <em>Load next</em> / <em>Load all</em> continue from there.</td>
+</tr>
+<tr>
+<td>Sorting (click a column header)</td>
+<td>That column is read for every feature that passes the table's filter, in the background, then sorted (text without case, NULLs last). Click again for descending; <em>Clear Sort</em> in the header's menu goes back to paging.</td>
+</tr>
+</tbody>
+</table></div>
+<p>The title shows <strong>Features Total, Filtered, Selected</strong> like QGIS. <em>Filtered</em> ends with <code>+</code> while not every id has been read yet. Bottom right: rows loaded, the progress bar, <em>Page</em>, <em>Load next</em>, <em>Load all</em>, <em>Stop</em>.</p>
+<p>Measured on 500,000 features (headless test, memory layer): opens in 0.05 s, <em>Load all</em> 1.8 s with no pause of the QGIS window longer than 30 ms, sorting all rows by a text column 1.3 s.</p>
+<h3 id="27-toolbar">Toolbar (QGIS's, without the edit tools)<a class="anchor-link" href="#27-toolbar" aria-label="Link to this section">#</a></h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Button</th>
+<th>Shortcut</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Reload the table</td>
+<td>F5</td>
+<td>Reads again with the same filter and sort.</td>
+</tr>
+<tr>
+<td>Copy selected rows to clipboard</td>
+<td>Ctrl+C</td>
+<td>QGIS's own copy of the selected features (<em>Settings → Options → Data Sources → Copy features as</em>), so <em>Paste</em> works as usual.</td>
+</tr>
+<tr>
+<td>Select features using an expression</td>
+<td>Ctrl+E</td>
+<td>QGIS's dialog.</td>
+</tr>
+<tr>
+<td>Select all</td>
+<td>Ctrl+A</td>
+<td>The features that pass the table's filter (every id is read first, in the background).</td>
+</tr>
+<tr>
+<td>Invert selection</td>
+<td>Ctrl+R</td>
+<td>Within the table's filter.</td>
+</tr>
+<tr>
+<td>Deselect all</td>
+<td>Ctrl+Shift+A</td>
+<td></td>
+</tr>
+<tr>
+<td>Select features using a form</td>
+<td>Ctrl+F</td>
+<td>QGIS's dialog.</td>
+</tr>
+<tr>
+<td>Move selection to top</td>
+<td>Ctrl+T</td>
+<td>Follows the selection while on.</td>
+</tr>
+<tr>
+<td>Pan / Zoom map to the selected rows</td>
+<td>Ctrl+P / Ctrl+J</td>
+<td>The features flash.</td>
+</tr>
+<tr>
+<td>Organize columns</td>
+<td></td>
+<td>QGIS's dialog: order, show / hide. Saved in the layer's attribute table settings, as in QGIS.</td>
+</tr>
+<tr>
+<td>Conditional formatting</td>
+<td></td>
+<td>QGIS's panel, at the right of the table. Row and field rules, colours, fonts, icons.</td>
+</tr>
+<tr>
+<td>Actions</td>
+<td></td>
+<td>The layer's actions with <em>Layer</em> scope.</td>
+</tr>
+<tr>
+<td>Help, Dock / undock</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table></div>
+<h3 id="27-filter">Filter (bottom left, like QGIS)<a class="anchor-link" href="#27-filter" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>Show All Features</strong></li>
+<li><strong>Show Selected Features</strong>: follows the selection made on the map.</li>
+<li><strong>Show Features Visible on Map</strong>: follows the map as you pan and zoom.</li>
+<li><strong>Field Filter → field</strong>: type a value. Text fields: contains it (any case); number fields: equal to it; fields with descriptions (domains, value maps): the description is matched too (<code>tw</code> finds the code of <em>Two</em>).</li>
+<li><strong>Advanced Filter (Expression)...</strong>: QGIS's expression builder. The expression can also be typed in the box (Enter applies it). On ST Geometry layers the simple parts go to Oracle (§7).</li>
+<li><strong>Stored Filter Expressions</strong>: the layer's stored expressions; the star next to the box saves the current one.</li>
+</ul>
+<p><strong>Right-click a row:</strong> Copy Cell Content, Copy Selected Rows (text of the shown columns), Zoom to / Pan to / Flash Feature, Open Form (also by double-click), Actions on Feature. <strong>Right-click a column header:</strong> Sort Ascending / Descending, Clear Sort, Field Filter on This Column, Hide Column, Organize Columns..., Autosize, Autosize All Columns.</p>
+<p>The table follows the layer: its selection (both ways), its layer filter, value maps (domain descriptions, §22), virtual fields and joins.</p>
+<h3 id="27-differences">Differences from QGIS's attribute table<a class="anchor-link" href="#27-differences" aria-label="Link to this section">#</a></h3>
+<ul>
+<li><strong>No editing tools</strong>: toggle editing, save, add / delete feature, field calculator, new / delete field, paste. The plugin is read only.</li>
+<li><strong>No form view</strong> (QGIS's table / form switch at the bottom right): double-click a row to open its form.</li>
+<li><strong>Clicking rows</strong>: a plain click selects that row only (as in QGIS). With Ctrl or Shift, selected features that are not in the table yet (not loaded) stay selected.</li>
+<li><strong>Conditional formatting rules that use the geometry</strong> (<code>$area</code>, ...) do not apply: values are read without geometry.</li>
+<li><strong>Memory:</strong> the table keeps one id per row (about 40 bytes a row: 40 MB for a million rows) and at most 60,000 rows of values.</li>
+</ul>
       </article>
 
       <footer class="doc-footer">
-        ST Geometry Provider for QGIS (Version 2.1) · Offline Technical Reference
+        ST Geometry Provider for QGIS (Version 2.4) · Offline Technical Reference
       </footer>
     </div>
   </main>

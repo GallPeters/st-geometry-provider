@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4
+
+- **Fast attribute table** for layers with millions of features (right-click a layer → *Open Attribute Table (Fast)*, the toolbar, the plugin menu or Ctrl+Alt+F6; any vector layer). QGIS's own table reads every feature before it shows one and freezes QGIS meanwhile; this one opens at once with the first page (default 1,000 rows) and reads more only on request: **Load next**, scrolling to the end, or **Load all** in the background with a progress bar and **Stop**. Only ids are kept per row; values are read for the rows on screen, 200 at a time by id. On ST Geometry the id read is `SELECT t."OBJECTID"` only. Measured on 500,000 features: opens in 0.05 s, *Load all* 1.8 s with no pause of QGIS over 30 ms.
+  - QGIS's toolbar without the edit tools: reload, copy selected rows, select by expression / all / invert / deselect / by form, move selection to top, pan / zoom to selected, organize columns, conditional formatting, actions, dock / undock, help.
+  - QGIS's filters: all, selected, visible on map (follows the map), field filter (matches domain descriptions too), advanced filter (expression), stored filter expressions.
+  - Sorting by any column (read for every filtered feature in the background, NULLs last); selection kept in step with the map both ways; value maps, virtual fields, joins, the layer's column settings; row and header menus (zoom / pan / flash, open form, actions, hide / autosize column).
+  - Details in HOW_IT_WORKS §27.
+
 ## 2.3
 
 - **Change source tab, redesigned for moving a scheme at a time.** *From / To* are now **Source DB / Target DB**, and *owner* is **scheme** everywhere in the plugin.
